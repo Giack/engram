@@ -130,15 +130,13 @@ export function createApp(opts: CreateAppOptions): Hono {
     }
 
     if (result.status === 401) {
-      const res = c.json(result.response, 401);
+      const headers: Record<string, string> = {};
       if (oauth) {
-        const origin = new URL(c.req.url).origin;
-        res.headers.set(
-          "WWW-Authenticate",
-          wwwAuthenticateResourceMetadata(origin),
+        headers["WWW-Authenticate"] = wwwAuthenticateResourceMetadata(
+          new URL(c.req.url).origin,
         );
       }
-      return res;
+      return c.json(result.response, 401, headers);
     }
 
     if (result.status === 403) {
