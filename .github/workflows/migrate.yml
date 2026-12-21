@@ -8,6 +8,9 @@ on:
       - ".github/workflows/migrate.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: db-migrate-prod
   cancel-in-progress: false
@@ -24,8 +27,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      # Corepack ships with Node and reads the pinned packageManager from package.json,
+      # so no third-party action runs in a job that holds the production DATABASE_URL.
+      - name: Enable pnpm via Corepack
+        run: corepack enable && pnpm --version
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
