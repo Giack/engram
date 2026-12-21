@@ -1,20 +1,25 @@
 /**
- * Minimal embedding provider for Phase 3 hybrid search.
+ * Minimal OpenAI-compatible embedding provider (AI Gateway / OpenAI / Ollama / TEI).
  * Writes never fail on provider errors — callers store NULL instead.
  */
 
-export const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
+export const DEFAULT_AI_GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh/v1";
+export const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
+export const DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small";
+export const DEFAULT_OPENAI_EMBEDDING_MODEL = "text-embedding-3-small";
 export const DEFAULT_EMBEDDING_DIMENSIONS = 1536;
 export const DEFAULT_EMBEDDING_TIMEOUT_MS = 3000;
 export const RRF_K = 60;
 
 export interface EmbeddingProvider {
+  readonly model: string;
   readonly dimensions: number;
   embed(texts: string[]): Promise<number[][]>;
 }
 
-export interface OpenAIEmbeddingProviderOptions {
-  apiKey: string;
+export interface OpenAICompatibleEmbeddingProviderOptions {
+  /** Bearer token; omit/empty for unauthenticated local Ollama/TEI. */
+  apiKey?: string;
   model?: string;
   dimensions?: number;
   timeoutMs?: number;
@@ -23,21 +28,25 @@ export interface OpenAIEmbeddingProviderOptions {
   baseUrl?: string;
 }
 
-export class OpenAIEmbeddingProvider implements EmbeddingProvider {
+/** @deprecated Use OpenAICompatibleEmbeddingProviderOptions. */
+export type OpenAIEmbeddingProviderOptions =
+  OpenAICompatibleEmbeddingProviderOptions;
+
+export class OpenAICompatibleEmbeddingProvider implements EmbeddingProvider {
+  readonly model: string;
   readonly dimensions: number;
+  readonly baseUrl: string;
   private readonly apiKey: string;
-  private readonly model: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
-  private readonly baseUrl: string;
 
-  constructor(opts: OpenAIEmbeddingProviderOptions) {
-    this.apiKey = opts.apiKey;
+  constructor(opts: OpenAICompatibleEmbeddingProviderOptions) {
+    this.apiKey = opts.apiKey?.trim() ?? "";
     this.model = opts.model ?? DEFAULT_EMBEDDING_MODEL;
     this.dimensions = opts.dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_EMBEDDING_TIMEOUT_MS;
     this.fetchImpl = opts.fetchImpl ?? fetch;
-    this.baseUrl = (opts.baseUrl ?? "https://api.openai.com/v1").replace(
+    this.baseUrl = (opts.baseUrl ?? DEFAULT_AI_GATEWAY_BASE_URL).replace(
       /\/$/,
       "",
     );
@@ -49,12 +58,16 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+      };
+      if (this.apiKey) {
+        headers.authorization = `Bearer ${this.apiKey}`;
+      }
+
       const res = await this.fetchImpl(`${this.baseUrl}/embeddings`, {
         method: "POST",
-        headers: {
-          authorization: `Bearer ${this.apiKey}`,
-          "content-type": "application/json",
-        },
+        headers,
         body: JSON.stringify({
           model: this.model,
           input: texts,
@@ -97,18 +110,87 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
   }
 }
 
-/** Build a provider from env, or null when no API key is configured. */
+/** Backwards-compatible alias. */
+export const OpenAIEmbeddingProvider = OpenAICompatibleEmbeddingProvider;
+
+function parsePositiveInt(raw: string | undefined, fallback: number): number {
+  if (raw == null || raw.trim() === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new Error(
+      `EMBEDDING_DIMENSIONS must be a positive integer (got ${JSON.stringify(raw)})`,
+    );
+  }
+  return n;
+}
+
+type KeySource =
+  | "embedding"
+  | "oidc"
+  | "ai_gateway"
+  | "openai"
+  | "none";
+
+function resolveApiKey(env: NodeJS.ProcessEnv): {
+  apiKey: string;
+  source: KeySource;
+} {
+  const embeddingKey =
+    env["EMBEDDING_API_KEY"]?.trim() ||
+    env["ENGRAM_EMBEDDING_API_KEY"]?.trim() ||
+    "";
+  if (embeddingKey) return { apiKey: embeddingKey, source: "embedding" };
+
+  const oidc = env["VERCEL_OIDC_TOKEN"]?.trim() || "";
+  if (oidc) return { apiKey: oidc, source: "oidc" };
+
+  const gateway = env["AI_GATEWAY_API_KEY"]?.trim() || "";
+  if (gateway) return { apiKey: gateway, source: "ai_gateway" };
+
+  const openai = env["OPENAI_API_KEY"]?.trim() || "";
+  if (openai) return { apiKey: openai, source: "openai" };
+
+  return { apiKey: "", source: "none" };
+}
+
+/** Build a provider from env, or null when neither key nor EMBEDDING_BASE_URL is set. */
 export function embeddingProviderFromEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): EmbeddingProvider | null {
-  const apiKey =
-    env["ENGRAM_EMBEDDING_API_KEY"]?.trim() ||
-    env["OPENAI_API_KEY"]?.trim() ||
+  const { apiKey, source } = resolveApiKey(env);
+  const explicitBaseUrl =
+    env["EMBEDDING_BASE_URL"]?.trim() ||
+    env["ENGRAM_EMBEDDING_BASE_URL"]?.trim() ||
     "";
-  if (!apiKey) return null;
-  return new OpenAIEmbeddingProvider({
+
+  if (!apiKey && !explicitBaseUrl) return null;
+
+  const baseUrl =
+    explicitBaseUrl ||
+    (source === "openai"
+      ? DEFAULT_OPENAI_BASE_URL
+      : DEFAULT_AI_GATEWAY_BASE_URL);
+
+  const normalizedBase = baseUrl.replace(/\/$/, "");
+  const isOpenAiBase = normalizedBase === DEFAULT_OPENAI_BASE_URL;
+
+  const model =
+    env["EMBEDDING_MODEL"]?.trim() ||
+    env["ENGRAM_EMBEDDING_MODEL"]?.trim() ||
+    (isOpenAiBase
+      ? DEFAULT_OPENAI_EMBEDDING_MODEL
+      : DEFAULT_EMBEDDING_MODEL);
+
+  const dimensions = parsePositiveInt(
+    env["EMBEDDING_DIMENSIONS"] ?? env["ENGRAM_EMBEDDING_DIMENSIONS"],
+    DEFAULT_EMBEDDING_DIMENSIONS,
+  );
+
+  return new OpenAICompatibleEmbeddingProvider({
     apiKey,
-    model: env["ENGRAM_EMBEDDING_MODEL"]?.trim() || DEFAULT_EMBEDDING_MODEL,
+    baseUrl: normalizedBase,
+    model,
+    dimensions,
   });
 }
 
