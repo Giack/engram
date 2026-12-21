@@ -162,7 +162,9 @@ async function maybeEmbedText(
   try {
     const [vec] = await provider.embed([text]);
     return vec ?? null;
-  } catch {
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn("[engram] embedding failed:", message);
     return null;
   }
 }

@@ -20,6 +20,13 @@ export interface EmbeddingProvider {
 export interface OpenAICompatibleEmbeddingProviderOptions {
   /** Bearer token; omit/empty for unauthenticated local Ollama/TEI. */
   apiKey?: string;
+  /**
+   * Resolve a bearer token on each `embed()` call (e.g. rotating Vercel OIDC).
+   * When provided, a missing/empty result or thrown error fails the call with a
+   * clear message (callers in ops.ts catch and store NULL instead).
+   * When omitted, `apiKey` is used as today (including empty = no Authorization).
+   */
+  getApiKey?: () => Promise<string | undefined> | string | undefined;
   model?: string;
   dimensions?: number;
   timeoutMs?: number;
@@ -37,11 +44,15 @@ export class OpenAICompatibleEmbeddingProvider implements EmbeddingProvider {
   readonly dimensions: number;
   readonly baseUrl: string;
   private readonly apiKey: string;
+  private readonly getApiKey:
+    | (() => Promise<string | undefined> | string | undefined)
+    | undefined;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
 
   constructor(opts: OpenAICompatibleEmbeddingProviderOptions) {
     this.apiKey = opts.apiKey?.trim() ?? "";
+    this.getApiKey = opts.getApiKey;
     this.model = opts.model ?? DEFAULT_EMBEDDING_MODEL;
     this.dimensions = opts.dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_EMBEDDING_TIMEOUT_MS;
@@ -52,17 +63,36 @@ export class OpenAICompatibleEmbeddingProvider implements EmbeddingProvider {
     );
   }
 
+  private async resolveApiKey(): Promise<string> {
+    if (!this.getApiKey) return this.apiKey;
+
+    let resolved: string | undefined;
+    try {
+      resolved = await this.getApiKey();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(`embedding getApiKey failed: ${message}`);
+    }
+
+    const apiKey = resolved?.trim() ?? "";
+    if (!apiKey) {
+      throw new Error("embedding getApiKey returned an empty token");
+    }
+    return apiKey;
+  }
+
   async embed(texts: string[]): Promise<number[][]> {
     if (texts.length === 0) return [];
 
+    const apiKey = await this.resolveApiKey();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const headers: Record<string, string> = {
         "content-type": "application/json",
       };
-      if (this.apiKey) {
-        headers.authorization = `Bearer ${this.apiKey}`;
+      if (apiKey) {
+        headers.authorization = `Bearer ${apiKey}`;
       }
 
       const res = await this.fetchImpl(`${this.baseUrl}/embeddings`, {
