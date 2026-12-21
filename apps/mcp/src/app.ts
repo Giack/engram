@@ -88,5 +88,8 @@ export function createApp(opts: CreateAppOptions): Hono {
     ),
   );
 
+  // Streamable HTTP clients may DELETE /mcp on session teardown.
+  app.delete("/mcp", (c) => c.body(null, 204));
+
   return app;
 }

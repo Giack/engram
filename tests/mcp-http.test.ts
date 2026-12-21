@@ -104,6 +104,65 @@ describe("MCP Streamable HTTP e2e", () => {
     expect(body.result.instructions).toContain("memory_get_brief");
   });
 
+  it.each([
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+    "2026-07-28",
+  ])(
+    "initialize echoes supported protocolVersion %s",
+    async (protocolVersion) => {
+      const { status, body } = await rpc(
+        app,
+        seed.keys.personalReadWrite,
+        "initialize",
+        {
+          protocolVersion,
+          capabilities: {},
+          clientInfo: { name: "test", version: "0.0.1" },
+        },
+      );
+      expect(status).toBe(200);
+      expect(body.result.protocolVersion).toBe(protocolVersion);
+    },
+  );
+
+  it("initialize falls back to 2025-06-18 when protocolVersion is omitted", async () => {
+    const { status, body } = await rpc(
+      app,
+      seed.keys.personalReadWrite,
+      "initialize",
+      {
+        capabilities: {},
+        clientInfo: { name: "test", version: "0.0.1" },
+      },
+    );
+    expect(status).toBe(200);
+    expect(body.result.protocolVersion).toBe("2025-06-18");
+  });
+
+  it("initialize falls back to 2025-06-18 when protocolVersion is unsupported", async () => {
+    const { status, body } = await rpc(
+      app,
+      seed.keys.personalReadWrite,
+      "initialize",
+      {
+        protocolVersion: "1999-01-01",
+        capabilities: {},
+        clientInfo: { name: "test", version: "0.0.1" },
+      },
+    );
+    expect(status).toBe(200);
+    expect(body.result.protocolVersion).toBe("2025-06-18");
+  });
+
+  it("DELETE /mcp returns 204 for Streamable HTTP session teardown", async () => {
+    const res = await app.request("/mcp", { method: "DELETE" });
+    expect(res.status).toBe(204);
+    expect(await res.text()).toBe("");
+  });
+
   it("tools/list returns all 6 tools with descriptions", async () => {
     const { status, body } = await rpc(
       app,

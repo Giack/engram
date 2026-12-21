@@ -15,7 +15,15 @@ import {
   defaultSkillsRoot,
 } from "./skills.js";
 
-const PROTOCOL_VERSION = "2026-07-28";
+const SUPPORTED_PROTOCOL_VERSIONS = [
+  "2025-11-25",
+  "2025-06-18",
+  "2025-03-26",
+  "2024-11-05",
+  "2026-07-28",
+] as const;
+
+const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 
 type JsonRpcId = string | number | null;
 
@@ -150,8 +158,14 @@ export async function handleJsonRpc(
   try {
     switch (body.method) {
       case "initialize": {
+        const requested = body.params?.protocolVersion;
+        const protocolVersion =
+          typeof requested === "string" &&
+          (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
+            ? requested
+            : DEFAULT_PROTOCOL_VERSION;
         const result = {
-          protocolVersion: PROTOCOL_VERSION,
+          protocolVersion,
           capabilities: {
             tools: {},
             resources: {},
