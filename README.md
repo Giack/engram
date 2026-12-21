@@ -8,13 +8,14 @@ Package manager: **pnpm** (`packageManager` pinned in root `package.json`).
 
 ```
 skills/shared-memory/SKILL.md   # Agent skill SSOT (synced into apps/mcp/skills)
-packages/core/                  # Types, Zod, auth, withTenantTx, ops
+packages/core/                  # Types, Zod, auth, withTenantTx, ops + dashboard
 apps/mcp/                       # Hono MCP server (Node / Docker / Vercel)
+apps/web/                       # Next.js App Router dashboard (Better Auth)
 scripts/migrate.ts              # Idempotent SQL migrator (pnpm db:migrate)
 Dockerfile                      # Multi-stage Node 22 Alpine (ARG APP=mcp)
 docker-compose.yml              # pgvector:pg17 + migrate + engram-mcp
-db/migrations/                  # DDL + FORCE RLS
-tests/                          # Isolation gates + MCP HTTP e2e
+db/migrations/                  # DDL + FORCE RLS (+ Better Auth tables)
+tests/                          # Isolation gates + MCP HTTP e2e + dashboard ops
 ```
 
 ## Prerequisites
@@ -66,11 +67,13 @@ docker compose up --build
 # POST http://127.0.0.1:8787/mcp
 ```
 
-Image build (MCP only; `APP=web` reserved for a later PR):
+Image build (MCP is the supported Docker `APP` target):
 
 ```bash
 docker build -f Dockerfile --build-arg APP=mcp -t engram-mcp .
 ```
+
+Dashboard (`apps/web`) deploys as a **second Vercel project** (`rootDirectory: apps/web`). For self-hosted web: `pnpm --filter @engram/web build && pnpm --filter @engram/web start` (Next `output: "standalone"` is enabled).
 
 Embeddings stay off by default (`embeddings_mode=none`). For local Ollama/TEI, set `EMBEDDING_BASE_URL` (and optional `EMBEDDING_MODEL`) on `engram-mcp` — no Vercel env vars required.
 
@@ -91,9 +94,9 @@ Embeddings stay off by default (`embeddings_mode=none`). For local Ollama/TEI, s
 | `OAUTH_AUDIENCE` | Expected JWT `aud` (defaults to `MCP_RESOURCE_URL`) |
 | `MCP_RESOURCE_URL` | RFC 9728 resource identifier (and default audience), e.g. `https://host/mcp` |
 
-## Deploy on Vercel (Node.js Fluid Compute)
+## Deploy on Vercel
 
-**Recommended project settings**
+### MCP project (Node.js Fluid Compute)
 
 | Setting | Value |
 | --- | --- |
@@ -102,18 +105,31 @@ Embeddings stay off by default (`embeddings_mode=none`). For local Ollama/TEI, s
 | Install / Build | From `apps/mcp/vercel.json` (`pnpm` at monorepo root) |
 | Node.js | 22.x |
 
-**Environment variables** (Preview + Production):
-
 | Name | Value |
 | --- | --- |
 | `DATABASE_APP_URL` | `postgres://engram_app:…@…/engram` (non-superuser, no `BYPASSRLS`) |
 | `DATABASE_URL` | Optional fallback if `DATABASE_APP_URL` unset |
 
-Entrypoint: `apps/mcp/api/index.ts` default-exports the Hono app (`src/index.ts`). All routes rewrite to that Node.js function (`fluid: true`, `runtime: nodejs22.x`).
+Entrypoint: `apps/mcp/api/index.ts`. Skills sync on MCP build.
 
-`skills/shared-memory/SKILL.md` is synced into `apps/mcp/skills/` on `pnpm --filter @engram/mcp build` and included via `functions.api/index.ts.includeFiles`, so `GET /skills/shared-memory/SKILL.md` and `resources/read` work on Vercel.
+### Web dashboard project (Next.js)
 
-Alternative: set Root Directory to the **monorepo root** and point the Vercel project at `apps/mcp` via the same `vercel.json` paths / build filters — Root Directory `apps/mcp` is the path this repo is tuned for.
+| Setting | Value |
+| --- | --- |
+| **Root Directory** | `apps/web` |
+| Framework | Next.js |
+| Install / Build | From `apps/web/vercel.json` |
+| Node.js | 22.x |
+
+| Name | Value |
+| --- | --- |
+| `DATABASE_APP_URL` | Same non-superuser URL as MCP (all tenant queries use `withTenantTx`) |
+| `DATABASE_URL` | Optional; Better Auth adapter prefers this when set |
+| `BETTER_AUTH_SECRET` | Required secret for session signing |
+| `BETTER_AUTH_URL` | Public origin of the web app (issuer / redirects) |
+| `NEXT_PUBLIC_APP_URL` | Same public origin (client) |
+
+Better Auth tables are created by migration `20260325000000_engram_better_auth.sql` (`pnpm db:migrate`). Sessions map to Engram via `users.external_auth_id` + `workspaces.external_org_id` (organization plugin id). JWKS is served at `/api/auth/jwks` for MCP dual-auth (`OAUTH_ISSUER` / `OAUTH_JWKS_URL`).
 
 ## Client configs
 

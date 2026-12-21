@@ -5,8 +5,8 @@
   "description": "Engram — multi-tenant shared LLM memory MCP service",
   "packageManager": "pnpm@10.33.4",
   "scripts": {
-    "build": "pnpm --filter @engram/core build && pnpm --filter @engram/mcp build",
-    "typecheck": "pnpm --filter @engram/core typecheck && pnpm --filter @engram/mcp typecheck",
+    "build": "pnpm --filter @engram/core build && pnpm --filter @engram/mcp build && pnpm --filter @engram/web build",
+    "typecheck": "pnpm --filter @engram/core typecheck && pnpm --filter @engram/mcp typecheck && pnpm --filter @engram/web typecheck",
     "test": "vitest run",
     "test:watch": "vitest",
     "db:migrate": "tsx scripts/migrate.ts",
@@ -14,6 +14,7 @@
     "db:backfill-embeddings": "tsx scripts/backfill-embeddings.ts",
     "import-context": "tsx scripts/import-context.ts",
     "dev:mcp": "pnpm --filter @engram/mcp dev",
+    "dev:web": "pnpm --filter @engram/web dev",
     "sync-skills": "tsx scripts/sync-skills.ts",
     "pretest": "pnpm sync-skills"
   },
