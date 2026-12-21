@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.env
+.env.local
+*.log
+coverage/
+.DS_Store
+.turbo/
+*.tsbuildinfo
+package-lock.json
+.npm-cache/
+.vercel/

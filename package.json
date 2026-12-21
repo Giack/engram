@@ -1,0 +1,32 @@
+{
+  "name": "engram",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Engram — multi-tenant shared LLM memory MCP service",
+  "packageManager": "pnpm@10.33.4",
+  "scripts": {
+    "build": "pnpm --filter @engram/core build && pnpm --filter @engram/mcp build",
+    "typecheck": "pnpm --filter @engram/core typecheck && pnpm --filter @engram/mcp typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "import-context": "tsx scripts/import-context.ts",
+    "dev:mcp": "pnpm --filter @engram/mcp dev",
+    "sync-skills": "tsx scripts/sync-skills.ts",
+    "pretest": "pnpm sync-skills"
+  },
+  "dependencies": {
+    "@engram/core": "workspace:*",
+    "pg": "^8.14.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.15.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
