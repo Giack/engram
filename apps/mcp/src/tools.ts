@@ -46,6 +46,8 @@ function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
       for (const c of schema._def.checks) {
         if (c.kind === "uuid") out["format"] = "uuid";
         if (c.kind === "min") out["minLength"] = c.value;
+        if (c.kind === "max") out["maxLength"] = c.value;
+        if (c.kind === "regex") out["pattern"] = c.regex.source;
       }
     }
     return out;

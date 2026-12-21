@@ -132,14 +132,24 @@ Or via MCP: `skills/list` / `resources/read` on `skill://shared-memory/SKILL.md`
 | `memory_save_personal_lesson` | User lesson (RLS-enforced write) |
 | `memory_archive` | Archive / supersede |
 
-## Import Giack/context
+## Import Giack/context (Phase 2)
 
 ```bash
-ENGRAM_API_KEY=... pnpm import-context -- --source ./path/to/context --dry-run
-ENGRAM_API_KEY=... pnpm import-context -- --source ./path/to/context
+# Offline: plan + Zod-validate without DB/API key
+pnpm import-context -- --source ./path/to/context --dry-run
+
+# Real import (auto-ensures each project slug, then upserts)
+DATABASE_APP_URL=... ENGRAM_API_KEY=... pnpm import-context -- --source ./path/to/context
 ```
 
-Maps `projects/*.md` → project context on `ws_personal`, `profile.md` → user lessons. Idempotent via content hashes.
+| Source | Destination |
+| --- | --- |
+| `projects/<slug>.md` | Project `<slug>` context (H2 → logical keys; IT/EN mapped) |
+| `projects/<slug>/<doc>.md` | Project `<slug>` context under `docs/<doc-slug>/…` |
+| `profile.md` | User personal lessons (`profile` tags) |
+| `inbox.md` | Workspace lessons (dated bullets, `inbox` + author tags) |
+
+Ignores `README.md`, `supabase/`, and hidden directories. Idempotent via logical-key upsert + content-hash lesson dedup. Oversized sections (>8000 chars) split into `<key>/part-N`.
 
 ## Tests
 
