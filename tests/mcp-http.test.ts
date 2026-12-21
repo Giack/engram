@@ -163,7 +163,7 @@ describe("MCP Streamable HTTP e2e", () => {
     expect(await res.text()).toBe("");
   });
 
-  it("tools/list returns all 6 tools with descriptions", async () => {
+  it("tools/list returns all 8 tools with descriptions", async () => {
     const { status, body } = await rpc(
       app,
       seed.keys.personalReadWrite,
@@ -179,9 +179,11 @@ describe("MCP Streamable HTTP e2e", () => {
         "memory_save_lesson",
         "memory_save_personal_lesson",
         "memory_archive",
+        "project_list",
+        "project_upsert",
       ]),
     );
-    expect(names).toHaveLength(6);
+    expect(names).toHaveLength(8);
     for (const t of body.result.tools) {
       expect(t.description.length).toBeGreaterThan(20);
       expect(t.inputSchema.type).toBe("object");
@@ -203,6 +205,42 @@ describe("MCP Streamable HTTP e2e", () => {
     const payload = JSON.parse(body.result.content[0].text);
     expect(payload.project.slug).toBe("ws_personal");
     expect(payload.tokens_used).toBeLessThanOrEqual(600);
+  });
+
+  it("tools/call project_list and project_upsert dispatch", async () => {
+    const listed = await rpc(
+      app,
+      seed.keys.personalReadWrite,
+      "tools/call",
+      { name: "project_list", arguments: {} },
+    );
+    expect(listed.status).toBe(200);
+    expect(listed.body.result.isError).toBeFalsy();
+    const listPayload = JSON.parse(listed.body.result.content[0].text);
+    expect(Array.isArray(listPayload.projects)).toBe(true);
+    expect(listPayload.projects.some((p: { slug: string }) => p.slug === "ws_personal")).toBe(
+      true,
+    );
+
+    const upserted = await rpc(
+      app,
+      seed.keys.personalReadWrite,
+      "tools/call",
+      {
+        name: "project_upsert",
+        arguments: {
+          slug: "mcp-created",
+          name: "MCP Created",
+          default_tags: ["mcp"],
+        },
+      },
+    );
+    expect(upserted.status).toBe(200);
+    expect(upserted.body.result.isError).toBeFalsy();
+    const upsertPayload = JSON.parse(upserted.body.result.content[0].text);
+    expect(upsertPayload.created).toBe(true);
+    expect(upsertPayload.project.slug).toBe("mcp-created");
+    expect(upsertPayload.project.default_tags).toEqual(["mcp"]);
   });
 
   it("skills/list and resources/read for skill://shared-memory/SKILL.md", async () => {

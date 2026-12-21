@@ -13,17 +13,23 @@ import {
   toVectorLiteral,
   type EmbeddingProvider,
 } from "./embeddings.js";
-import { contentHash, normalizeRepoUrl } from "./hash.js";
+import {
+  contentHash,
+  normalizeRepoUrl,
+  normalizeRepoUrlSql,
+} from "./hash.js";
 import { meterRead, meterWrite } from "./metering.js";
 import {
   ArchiveInputSchema,
   GetBriefInputSchema,
+  ProjectUpsertInputSchema,
   SaveLessonInputSchema,
   SavePersonalLessonInputSchema,
   SearchInputSchema,
   UpsertContextInputSchema,
   type ArchiveInput,
   type GetBriefInput,
+  type ProjectUpsertInput,
   type SaveLessonInput,
   type SavePersonalLessonInput,
   type SearchInput,
@@ -38,6 +44,35 @@ import {
   type Memory,
   type Project,
 } from "./types.js";
+
+/** Public project shape returned by project_list / project_upsert. */
+export interface ProjectSummary {
+  id: string;
+  slug: string;
+  name: string;
+  repo_url: string | null;
+  default_tags: string[];
+  created_at: Date;
+}
+
+function mapProjectSummary(row: Record<string, unknown>): ProjectSummary {
+  return {
+    id: String(row.id),
+    slug: String(row.slug),
+    name: String(row.name),
+    repo_url: (row.repo_url as string | null) ?? null,
+    default_tags: (row.default_tags as string[]) ?? [],
+    created_at: new Date(row.created_at as string | Date),
+  };
+}
+
+function isUniqueViolation(err: unknown, constraint?: string): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: string; constraint?: string };
+  if (e.code !== "23505") return false;
+  if (!constraint) return true;
+  return e.constraint === constraint;
+}
 
 export interface MemoryOpsDeps {
   /** Injected embedder; null disables vector path even when mode !== none. */
@@ -145,7 +180,7 @@ async function resolveProject(
       SELECT * FROM projects
       WHERE workspace_id = $1
         AND repo_url IS NOT NULL
-        AND lower(regexp_replace(regexp_replace(repo_url, '\\.git$', '', 'i'), '/$', '')) = $2
+        AND ${normalizeRepoUrlSql("repo_url")} = $2
       LIMIT 1
       `,
       [auth.workspaceId, normalized],
@@ -968,6 +1003,184 @@ export async function archiveMemory(
   });
 }
 
+function projectForbidden(): EngramError {
+  return new EngramError(
+    "forbidden",
+    "API key is not allowed to create or modify this project",
+    403,
+  );
+}
+
+export async function projectList(
+  pool: Pool,
+  auth: AuthContext,
+): Promise<{ projects: ProjectSummary[] }> {
+  requirePermission(auth, "read");
+
+  return withTenantTx(pool, auth, async (client) => {
+    // Empty allowlist is a hard filter (never "no filter").
+    if (
+      auth.allowedProjectIds !== null &&
+      auth.allowedProjectIds.length === 0
+    ) {
+      await meterRead(client, auth.workspaceId, 0);
+      return { projects: [] };
+    }
+
+    const params: unknown[] = [auth.workspaceId];
+    let allowlistClause = "";
+    if (auth.allowedProjectIds !== null) {
+      params.push(auth.allowedProjectIds);
+      allowlistClause = `AND id = ANY($${params.length}::uuid[])`;
+    }
+
+    const res = await client.query(
+      `
+      SELECT id, slug, name, repo_url, default_tags, created_at
+      FROM projects
+      WHERE workspace_id = $1
+        ${allowlistClause}
+      ORDER BY slug ASC
+      `,
+      params,
+    );
+
+    await meterRead(client, auth.workspaceId, 0);
+    return {
+      projects: res.rows.map((r) =>
+        mapProjectSummary(r as Record<string, unknown>),
+      ),
+    };
+  });
+}
+
+export async function projectUpsert(
+  pool: Pool,
+  auth: AuthContext,
+  rawInput: unknown,
+): Promise<{ project: ProjectSummary; created: boolean }> {
+  requirePermission(auth, "write");
+  const input: ProjectUpsertInput = ProjectUpsertInputSchema.parse(rawInput);
+
+  // Tri-state: omit | clear(null) | set(normalized string)
+  const repoMode: "omit" | "set" =
+    input.repo_url === undefined ? "omit" : "set";
+  const repoValue =
+    input.repo_url === undefined || input.repo_url === null
+      ? null
+      : normalizeRepoUrl(input.repo_url);
+
+  const tagsMode: "omit" | "set" =
+    input.default_tags === undefined ? "omit" : "set";
+  const tagsValue = input.default_tags ?? [];
+
+  return withTenantTx(pool, auth, async (client) => {
+    try {
+      // Project-scoped keys: SELECT FOR UPDATE only — never INSERT (no creation,
+      // no slug enumeration via distinct error codes).
+      if (auth.allowedProjectIds !== null) {
+        const locked = await client.query(
+          `
+          SELECT id FROM projects
+          WHERE workspace_id = $1 AND slug = $2
+          FOR UPDATE
+          `,
+          [auth.workspaceId, input.slug],
+        );
+        const row = locked.rows[0] as { id: string } | undefined;
+        if (
+          !row ||
+          !auth.allowedProjectIds.includes(String(row.id))
+        ) {
+          throw projectForbidden();
+        }
+
+        const updated = await client.query(
+          `
+          UPDATE projects SET
+            name = $2,
+            repo_url = CASE
+              WHEN $3::text = 'omit' THEN repo_url
+              ELSE $4
+            END,
+            default_tags = CASE
+              WHEN $5::text = 'omit' THEN default_tags
+              ELSE $6::text[]
+            END
+          WHERE id = $1
+          RETURNING id, slug, name, repo_url, default_tags, created_at
+          `,
+          [
+            row.id,
+            input.name,
+            repoMode,
+            repoValue,
+            tagsMode,
+            tagsValue,
+          ],
+        );
+        await meterWrite(client, auth.workspaceId);
+        return {
+          project: mapProjectSummary(
+            updated.rows[0] as Record<string, unknown>,
+          ),
+          created: false,
+        };
+      }
+
+      // Full-workspace keys: atomic upsert; (xmax = 0) ⇒ inserted this statement.
+      const upserted = await client.query(
+        `
+        INSERT INTO projects (workspace_id, slug, name, repo_url, default_tags)
+        VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (workspace_id, slug) DO UPDATE SET
+          name = EXCLUDED.name,
+          repo_url = CASE
+            WHEN $6::text = 'omit' THEN projects.repo_url
+            ELSE EXCLUDED.repo_url
+          END,
+          default_tags = CASE
+            WHEN $7::text = 'omit' THEN projects.default_tags
+            ELSE EXCLUDED.default_tags
+          END
+        RETURNING
+          id, slug, name, repo_url, default_tags, created_at,
+          (xmax = 0) AS created
+        `,
+        [
+          auth.workspaceId,
+          input.slug,
+          input.name,
+          // Insert value: omit → null, clear → null, set → normalized
+          repoValue,
+          // Insert value: omit → [], set → provided (including [])
+          tagsMode === "omit" ? [] : tagsValue,
+          repoMode,
+          tagsMode,
+        ],
+      );
+
+      const row = upserted.rows[0] as Record<string, unknown>;
+      await meterWrite(client, auth.workspaceId);
+      return {
+        project: mapProjectSummary(row),
+        created: Boolean(row.created),
+      };
+    } catch (err) {
+      if (err instanceof EngramError) throw err;
+      if (isUniqueViolation(err, "projects_workspace_repo_url_uidx")) {
+        throw new EngramError(
+          "conflict",
+          "A project with this repo_url already exists in the workspace",
+          409,
+          err,
+        );
+      }
+      throw err;
+    }
+  });
+}
+
 export const memoryOps = {
   getBrief,
   search: searchMemories,
@@ -975,4 +1188,6 @@ export const memoryOps = {
   saveLesson,
   savePersonalLesson,
   archive: archiveMemory,
+  projectList,
+  projectUpsert,
 };

@@ -119,6 +119,10 @@ async function callTool(
       );
     case "memory_archive":
       return toolText(await memoryOps.archive(pool, auth, args));
+    case "project_list":
+      return toolText(await memoryOps.projectList(pool, auth));
+    case "project_upsert":
+      return toolText(await memoryOps.projectUpsert(pool, auth, args));
     default:
       throw new EngramError("method_not_found", `Unknown tool: ${name}`, 404);
   }
