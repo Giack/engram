@@ -10,12 +10,15 @@ function defaultSkillsRoot(): string {
   const fromEnv = process.env["SKILLS_DIR"];
   if (fromEnv) return resolve(fromEnv);
 
-  // Resolve relative to this file: apps/mcp/src -> repo root skills/
+  // Prefer the copy bundled beside this package (apps/mcp/skills) so Vercel
+  // Node File Tracing and Docker both resolve SKILL.md without the monorepo root.
   const here = dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    resolve(here, "../../../skills"),
-    resolve(process.cwd(), "skills"),
-    resolve(process.cwd(), "../../skills"),
+    resolve(here, "../skills"), // apps/mcp/skills (from src/ or dist/)
+    resolve(here, "../../skills"), // when running from dist/ nested deeper
+    resolve(process.cwd(), "skills"), // Root Directory = apps/mcp
+    resolve(process.cwd(), "apps/mcp/skills"), // monorepo root cwd
+    resolve(here, "../../../skills"), // repo-root skills/ during local monorepo dev
     "/app/skills",
   ];
   for (const c of candidates) {
@@ -29,7 +32,18 @@ export function skillMdPath(skillsRoot = defaultSkillsRoot()): string {
 }
 
 export function readSkillMarkdown(skillsRoot = defaultSkillsRoot()): string {
-  return readFileSync(skillMdPath(skillsRoot), "utf8");
+  const path = skillMdPath(skillsRoot);
+  // Static-ish relative read so NFT can see the apps/mcp/skills copy.
+  if (!existsSync(path)) {
+    const bundled = join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../skills",
+      SKILL_NAME,
+      "SKILL.md",
+    );
+    return readFileSync(bundled, "utf8");
+  }
+  return readFileSync(path, "utf8");
 }
 
 function parseFrontmatter(md: string): {

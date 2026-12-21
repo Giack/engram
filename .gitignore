@@ -7,3 +7,6 @@ coverage/
 .DS_Store
 .turbo/
 *.tsbuildinfo
+package-lock.json
+.npm-cache/
+.vercel/

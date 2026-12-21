@@ -2,12 +2,14 @@
 
 Multi-tenant shared LLM memory MCP service (`@engram/*`). Phase 1: PostgreSQL + RLS, `@engram/core` domain ops, and a stateless Hono Streamable HTTP MCP server (protocol `2026-07-28` + SEP-2640 skills).
 
+Package manager: **pnpm** (`packageManager` pinned in root `package.json`).
+
 ## Layout
 
 ```
-skills/shared-memory/SKILL.md   # Agent skill (HTTP + skill://)
+skills/shared-memory/SKILL.md   # Agent skill SSOT (synced into apps/mcp/skills)
 packages/core/                  # Types, Zod, auth, withTenantTx, ops
-apps/mcp/                       # Hono MCP server + Dockerfile
+apps/mcp/                       # Hono MCP server (Node / Docker / Vercel)
 scripts/import-context.ts       # Giack/context → Engram import
 supabase/migrations/            # DDL + FORCE RLS
 tests/                          # 5 isolation gates + MCP HTTP e2e
@@ -15,7 +17,7 @@ tests/                          # 5 isolation gates + MCP HTTP e2e
 
 ## Prerequisites
 
-- Node.js 20+
+- Node.js 20+ and [pnpm](https://pnpm.io) 10+ (`corepack enable`)
 - PostgreSQL 16+ (pgcrypto; pgvector optional)
 - Application DB role **without** `SUPERUSER` / `BYPASSRLS` (RLS must be real)
 
@@ -34,32 +36,58 @@ GRANT USAGE ON SCHEMA public TO engram_app;
 
 ```bash
 cp .env.example .env
-npm install
+corepack enable
+pnpm install
 export DATABASE_URL=postgres://engram_admin:engram_admin_dev@127.0.0.1:5432/engram
 export DATABASE_APP_URL=postgres://engram_app:engram_app_dev@127.0.0.1:5432/engram
-npm run db:migrate
-npm run build
+pnpm db:migrate
+pnpm build
 ```
 
 ## Run MCP server
 
 ```bash
-npm run dev:mcp
+pnpm dev:mcp
 # GET  /health
 # GET  /skills/shared-memory/SKILL.md
 # POST /mcp   (Bearer API key, JSON-RPC)
 ```
 
-Production image: `apps/mcp/Dockerfile` (Fly.io / any container host).
+Production image: `apps/mcp/Dockerfile` (Fly.io / any container host) — builds with pnpm.
 
 ### Env vars
 
 | Var | Purpose |
 | --- | --- |
 | `DATABASE_URL` | Admin / migrations |
-| `DATABASE_APP_URL` | App pool (non-superuser, no bypassrls) |
-| `PORT` / `HOST` | MCP listen (default `8787` / `0.0.0.0`) |
-| `SKILLS_DIR` | Override skills root (default repo `skills/`) |
+| `DATABASE_APP_URL` | App pool (non-superuser, no bypassrls) — **required on Vercel** |
+| `PORT` / `HOST` | Local/Docker listen (default `8787` / `0.0.0.0`) |
+| `SKILLS_DIR` | Override skills root (default `apps/mcp/skills` after sync) |
+| `PG_POOL_MAX` | Optional pool size (default `5` on serverless) |
+
+## Deploy on Vercel (Node.js Fluid Compute)
+
+**Recommended project settings**
+
+| Setting | Value |
+| --- | --- |
+| **Root Directory** | `apps/mcp` |
+| Framework | Other (rewrites → `/api`; not Edge) |
+| Install / Build | From `apps/mcp/vercel.json` (`pnpm` at monorepo root) |
+| Node.js | 22.x |
+
+**Environment variables** (Preview + Production):
+
+| Name | Value |
+| --- | --- |
+| `DATABASE_APP_URL` | `postgres://engram_app:…@…/engram` (non-superuser, no `BYPASSRLS`) |
+| `DATABASE_URL` | Optional fallback if `DATABASE_APP_URL` unset |
+
+Entrypoint: `apps/mcp/api/index.ts` default-exports the Hono app (`src/index.ts`). All routes rewrite to that Node.js function (`fluid: true`, `runtime: nodejs22.x`).
+
+`skills/shared-memory/SKILL.md` is synced into `apps/mcp/skills/` on `pnpm --filter @engram/mcp build` and included via `functions.api/index.ts.includeFiles`, so `GET /skills/shared-memory/SKILL.md` and `resources/read` work on Vercel.
+
+Alternative: set Root Directory to the **monorepo root** and point the Vercel project at `apps/mcp` via the same `vercel.json` paths / build filters — Root Directory `apps/mcp` is the path this repo is tuned for.
 
 ## Client configs
 
@@ -107,8 +135,8 @@ Or via MCP: `skills/list` / `resources/read` on `skill://shared-memory/SKILL.md`
 ## Import Giack/context
 
 ```bash
-ENGRAM_API_KEY=... npm run import-context -- --source ./path/to/context --dry-run
-ENGRAM_API_KEY=... npm run import-context -- --source ./path/to/context
+ENGRAM_API_KEY=... pnpm import-context -- --source ./path/to/context --dry-run
+ENGRAM_API_KEY=... pnpm import-context -- --source ./path/to/context
 ```
 
 Maps `projects/*.md` → project context on `ws_personal`, `profile.md` → user lessons. Idempotent via content hashes.
@@ -120,7 +148,7 @@ Uses a real Postgres database (`engram_test` by default) and the `engram_app` ro
 ```bash
 export DATABASE_URL=postgres://engram_admin:engram_admin_dev@127.0.0.1:5432/engram_test
 export DATABASE_APP_URL=postgres://engram_app:engram_app_dev@127.0.0.1:5432/engram_test
-npm test
+pnpm test
 ```
 
 Gates covered:
