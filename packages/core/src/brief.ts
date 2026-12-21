@@ -10,7 +10,15 @@ export interface BriefItem {
   logical_key: string | null;
   tokens: number;
   trimmed: boolean;
+  /** True when detail=compact replaced the body with a 1-line index entry. */
+  indexed?: boolean;
 }
+
+/** Project context keys that keep full bodies under detail=compact. */
+export const BRIEF_FULL_BODY_KEYS = new Set([
+  "status/current",
+  "handoff/latest",
+]);
 
 export interface BriefResult {
   project: { id: string; slug: string; name: string };
@@ -295,4 +303,75 @@ export function packBrief(
     dropped: packed.dropped,
     omitted_lessons_count: omittedLessonsCount,
   };
+}
+
+export function isBriefFullBodyItem(item: BriefItem): boolean {
+  return (
+    item.scope === "project" &&
+    item.logical_key != null &&
+    BRIEF_FULL_BODY_KEYS.has(item.logical_key)
+  );
+}
+
+/** One-line index entry for progressive disclosure. */
+export function briefIndexLine(item: BriefItem): string {
+  const key = item.logical_key ?? item.scope;
+  const tags = item.tags.length > 0 ? ` (${item.tags.join(", ")})` : "";
+  return `- [${item.id}] ${key}: ${item.title}${tags}`;
+}
+
+/**
+ * Apply progressive disclosure. compact keeps full bodies only for
+ * status/current + handoff/latest; other selected items become 1-line indexes.
+ */
+export function applyBriefDetail(
+  brief: BriefResult,
+  detail: "compact" | "full",
+): BriefResult {
+  if (detail === "full") {
+    return brief;
+  }
+
+  const items = brief.items.map((item) => {
+    if (isBriefFullBodyItem(item)) {
+      return item;
+    }
+    const content = briefIndexLine(item);
+    return {
+      ...item,
+      content,
+      trimmed: true,
+      indexed: true,
+      tokens: estimateTokens(content),
+    };
+  });
+
+  return {
+    ...brief,
+    items,
+    tokens_used: items.reduce((sum, i) => sum + i.tokens, 0),
+  };
+}
+
+/** Compact Markdown encoding of a brief (eliminates JSON envelope tax). */
+export function formatBriefMarkdown(brief: BriefResult): string {
+  const lines: string[] = [
+    `# ${brief.project.slug} — ${brief.project.name}`,
+    `tokens=${brief.tokens_used}/${brief.max_tokens} omitted=${brief.omitted_lessons_count} dropped=${brief.dropped}`,
+    "",
+  ];
+
+  for (const item of brief.items) {
+    if (item.indexed) {
+      lines.push(item.content);
+      continue;
+    }
+    const key = item.logical_key ?? item.scope;
+    lines.push(`### [${key}] ${item.title}`);
+    lines.push("");
+    lines.push(item.content);
+    lines.push("");
+  }
+
+  return lines.join("\n").trimEnd() + "\n";
 }

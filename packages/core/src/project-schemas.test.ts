@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  GetBriefInputSchema,
   ProjectListInputSchema,
   ProjectSlugSchema,
   ProjectUpsertInputSchema,
+  SaveLessonInputSchema,
   TagsListSchema,
 } from "./schemas.js";
 
@@ -77,5 +79,29 @@ describe("ProjectListInputSchema", () => {
       include_archived: true,
     });
     expect(() => ProjectListInputSchema.parse({ extra: true })).toThrow();
+  });
+});
+
+describe("GetBriefInputSchema", () => {
+  it("defaults detail=compact and format=markdown", () => {
+    const parsed = GetBriefInputSchema.parse({ project_slug: "demo" });
+    expect(parsed.detail).toBe("compact");
+    expect(parsed.format).toBe("markdown");
+    expect(parsed.max_tokens).toBe(1800);
+  });
+});
+
+describe("SaveLessonInputSchema", () => {
+  it("defaults scope=workspace and accepts scope=user", () => {
+    const base = {
+      title: "Lesson title",
+      content: "Lesson body",
+      tags: ["core"],
+      source_agent: "test",
+    };
+    expect(SaveLessonInputSchema.parse(base).scope).toBe("workspace");
+    expect(SaveLessonInputSchema.parse({ ...base, scope: "user" }).scope).toBe(
+      "user",
+    );
   });
 });

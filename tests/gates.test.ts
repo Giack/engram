@@ -95,26 +95,38 @@ describe("Engram Phase 1 integration gates (real Postgres + RLS)", () => {
     expect(companyAuth.allowUserLessonsWrite).toBe(false);
 
     await expect(
-      memoryOps.savePersonalLesson(appPool, companyAuth, {
+      memoryOps.saveLesson(appPool, companyAuth, {
         title: "Should Fail",
         content: "This must be rejected by RLS",
         tags: ["test"],
         source_agent: "gate2",
+        scope: "user",
       }),
     ).rejects.toBeInstanceOf(EngramError);
 
     try {
-      await memoryOps.savePersonalLesson(appPool, companyAuth, {
+      await memoryOps.saveLesson(appPool, companyAuth, {
         title: "Should Fail 2",
         content: "Also rejected",
         tags: ["test"],
         source_agent: "gate2",
+        scope: "user",
       });
       expect.unreachable("expected RLS violation");
     } catch (err) {
       expect(err).toBeInstanceOf(EngramError);
       expect((err as EngramError).code).toBe("rls_violation");
     }
+
+    // Workspace scope still works without personal-write permission.
+    const wsLesson = await memoryOps.saveLesson(appPool, companyAuth, {
+      title: "Team lesson ok",
+      content: "Workspace lessons do not need allow_user_lessons_write",
+      tags: ["team"],
+      source_agent: "gate2",
+      scope: "workspace",
+    });
+    expect(wsLesson.memory.scope).toBe("workspace");
 
     // With overlay enabled + matching tags, brief may include user lessons
     const withOverlay = await memoryOps.getBrief(appPool, companyAuth, {
@@ -290,6 +302,7 @@ describe("Engram Phase 1 integration gates (real Postgres + RLS)", () => {
       project_slug: "ws_personal",
       max_tokens: maxTokens,
       include_personal_lessons: true,
+      detail: "full",
     });
 
     expect(brief.tokens_used).toBeLessThanOrEqual(maxTokens);

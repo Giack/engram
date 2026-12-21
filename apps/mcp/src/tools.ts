@@ -5,7 +5,6 @@ import {
   ProjectListInputSchema,
   ProjectUpsertInputSchema,
   SaveLessonInputSchema,
-  SavePersonalLessonInputSchema,
   SearchInputSchema,
   UpsertContextInputSchema,
 } from "@engram/core";
@@ -105,51 +104,45 @@ export const TOOL_DEFINITIONS: ToolDef[] = [
   {
     name: "memory_get_brief",
     description:
-      "Load a token-budgeted project brief (project context first, then relevant workspace/user lessons). Pass project_slug or repo_url. Optional task_hint for lesson relevance. Returns omitted_lessons_count when lessons were gated or quota-trimmed — then call memory_search. Strictly enforces max_tokens (300–4000, default 1800) with 65%/20%/15% scope quotas.",
+      "Token-budgeted project brief. Pass project_slug or repo_url; optional task_hint. Defaults detail=compact (full bodies only for status/current + handoff/latest) and format=markdown. When omitted_lessons_count > 0, call memory_search.",
     inputSchema: zodToJsonSchema(GetBriefInputSchema),
   },
   {
     name: "memory_search",
     description:
-      "Hybrid search (tsvector + optional halfvec RRF) across project/workspace/user memories within the authenticated tenant. Optional project_slug, scopes, tags, limit.",
+      "Hybrid search (FTS + optional halfvec RRF) across project/workspace/user scopes. Required query; optional project_slug, scopes, tags, limit.",
     inputSchema: zodToJsonSchema(SearchInputSchema),
   },
   {
     name: "memory_upsert_context",
     description:
-      "Idempotent upsert of project context by logical key (use handoff/latest for session handoffs). Identical content is a no-op; changes create a revision. Requires write permission.",
+      "Idempotent project context upsert by key (handoff/latest for session handoffs). Identical content is a no-op.",
     inputSchema: zodToJsonSchema(UpsertContextInputSchema),
   },
   {
     name: "memory_save_lesson",
     description:
-      "Save a workspace-scoped lesson (tags required, min 1). Optional pinned=true keeps it always eligible for briefs. Deduplicated by content hash.",
+      "Save a lesson (tags min 1). scope=workspace (default) for team knowledge; scope=user for personal prefs (requires allow_user_lessons_write). Optional pinned.",
     inputSchema: zodToJsonSchema(SaveLessonInputSchema),
-  },
-  {
-    name: "memory_save_personal_lesson",
-    description:
-      "Save a user-scoped personal lesson (tags required, min 1). Optional pinned=true. Enforced by DB RLS — rejected when the API key lacks allow_user_lessons_write.",
-    inputSchema: zodToJsonSchema(SavePersonalLessonInputSchema),
   },
   {
     name: "memory_archive",
     description:
-      "Archive or supersede a memory by id within tenant boundaries. Optional superseded_by uuid.",
+      "Archive or supersede a memory by id. Optional superseded_by uuid.",
     inputSchema: zodToJsonSchema(ArchiveInputSchema),
   },
   {
     name: "project_list",
     description:
-      "List projects in the authenticated workspace (slug ASC). Soft-archived projects are hidden unless include_archived=true. Honors allowed_project_ids when the API key is project-scoped. Requires read permission.",
+      "List workspace projects (slug ASC). Soft-archived hidden unless include_archived=true. Honors allowed_project_ids.",
     inputSchema: zodToJsonSchema(ProjectListInputSchema),
   },
   {
     name: "project_upsert",
     description:
-      "Create or update a project by slug (idempotent on workspace+slug). Use before memory_upsert_context on a new project, or to set repo_url / default_tags. Requires write permission; project-scoped keys cannot create projects.",
+      "Create or update a project by slug. Use before memory_upsert_context on a new slug; optional repo_url / default_tags.",
     inputSchema: zodToJsonSchema(ProjectUpsertInputSchema),
   },
 ];
 
-export const SERVER_INSTRUCTIONS = `Engram shared memory MCP. Prefer memory_get_brief at task start (pass task_hint when useful). When omitted_lessons_count > 0, call memory_search. Discover or create projects with project_list / project_upsert before memory_upsert_context on a new slug. Persist durable project state and session handoffs with memory_upsert_context (handoff/latest). Save team knowledge with memory_save_lesson; personal preferences with memory_save_personal_lesson (requires personal-write key). Download skill://shared-memory/SKILL.md for full workflow guidance.`;
+export const SERVER_INSTRUCTIONS = `Engram shared memory MCP. Prefer memory_get_brief at task start (pass task_hint when useful). When omitted_lessons_count > 0, call memory_search. Discover or create projects with project_list / project_upsert before memory_upsert_context on a new slug. Persist durable project state and session handoffs with memory_upsert_context (handoff/latest). Save team knowledge with memory_save_lesson; personal prefs with memory_save_lesson({ scope: "user" }) (requires personal-write key). Download skill://shared-memory/SKILL.md for full workflow guidance.`;

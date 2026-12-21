@@ -1,7 +1,9 @@
 import type { Pool } from "pg";
 import {
   EngramError,
+  GetBriefInputSchema,
   authenticateBearer,
+  formatBriefMarkdown,
   memoryOps,
   type AuthContext,
   type EmbeddingProvider,
@@ -64,15 +66,23 @@ function fail(
   return { jsonrpc: "2.0", id, error: { code, message, data } };
 }
 
+/** Compact JSON (no pretty-print) to cut wire tokens. */
 function toolText(payload: unknown) {
   return {
     content: [
       {
         type: "text",
-        text: JSON.stringify(payload, null, 2),
+        text: JSON.stringify(payload),
       },
     ],
     structuredContent: payload,
+  };
+}
+
+function toolMarkdown(text: string, structured: unknown) {
+  return {
+    content: [{ type: "text", text }],
+    structuredContent: structured,
   };
 }
 
@@ -106,18 +116,20 @@ async function callTool(
   deps: MemoryOpsDeps,
 ): Promise<unknown> {
   switch (name) {
-    case "memory_get_brief":
-      return toolText(await memoryOps.getBrief(pool, auth, args, deps));
+    case "memory_get_brief": {
+      const input = GetBriefInputSchema.parse(args);
+      const brief = await memoryOps.getBrief(pool, auth, args, deps);
+      if (input.format === "markdown") {
+        return toolMarkdown(formatBriefMarkdown(brief), brief);
+      }
+      return toolText(brief);
+    }
     case "memory_search":
       return toolText(await memoryOps.search(pool, auth, args, deps));
     case "memory_upsert_context":
       return toolText(await memoryOps.upsertContext(pool, auth, args, deps));
     case "memory_save_lesson":
       return toolText(await memoryOps.saveLesson(pool, auth, args, deps));
-    case "memory_save_personal_lesson":
-      return toolText(
-        await memoryOps.savePersonalLesson(pool, auth, args, deps),
-      );
     case "memory_archive":
       return toolText(await memoryOps.archive(pool, auth, args));
     case "project_list":

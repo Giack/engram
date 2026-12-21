@@ -45,6 +45,13 @@ export const GetBriefInputSchema = z
     max_tokens: z.number().int().min(300).max(4000).default(1800),
     /** Optional FTS / hybrid relevance hint for workspace + user lessons. */
     task_hint: z.string().trim().min(1).max(500).optional(),
+    /**
+     * Progressive disclosure: compact keeps full bodies only for
+     * status/current + handoff/latest; other selected items become 1-line indexes.
+     */
+    detail: z.enum(["compact", "full"]).default("compact"),
+    /** Wire encoding preference (MCP layer may render markdown text). */
+    format: z.enum(["markdown", "json"]).default("markdown"),
   })
   .refine((v) => Boolean(v.project_slug || v.repo_url), {
     message: "project_slug or repo_url is required",
@@ -81,7 +88,7 @@ export type UpsertContextInput = z.infer<typeof UpsertContextInputSchema>;
 export const UpsertProjectContextInputSchema = UpsertContextInputSchema;
 export type UpsertProjectContextInput = UpsertContextInput;
 
-export const SaveLessonInputSchema = z.object({
+const LessonFieldsSchema = z.object({
   title: TitleSchema,
   content: z.string().min(1).max(4000),
   tags: TagsListSchema.refine((tags) => tags.length >= 1, {
@@ -91,9 +98,15 @@ export const SaveLessonInputSchema = z.object({
   pinned: z.boolean().default(false),
 });
 
+export const SaveLessonInputSchema = LessonFieldsSchema.extend({
+  /** workspace = team lesson; user = personal lesson (RLS-enforced write). */
+  scope: z.enum(["workspace", "user"]).default("workspace"),
+});
+
 export type SaveLessonInput = z.infer<typeof SaveLessonInputSchema>;
 
-export const SavePersonalLessonInputSchema = SaveLessonInputSchema;
+/** Back-compat for import scripts (always user-scoped at the call site). */
+export const SavePersonalLessonInputSchema = LessonFieldsSchema;
 export type SavePersonalLessonInput = z.infer<
   typeof SavePersonalLessonInputSchema
 >;
