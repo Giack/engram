@@ -72,6 +72,22 @@ export const SearchInputSchema = z.object({
 
 export type SearchInput = z.infer<typeof SearchInputSchema>;
 
+/**
+ * memory_get — fetch full bodies by UUID (Layer 2 after compact brief indexes).
+ * Dedupes ids while preserving first-seen order; max 20 at the boundary.
+ */
+export const GetMemoriesInputSchema = z.object({
+  ids: z
+    .array(UuidSchema)
+    .min(1)
+    .max(20)
+    .transform((ids) => Array.from(new Set(ids))),
+  /** Wire encoding preference (MCP layer may render markdown text). */
+  format: z.enum(["markdown", "json"]).default("markdown"),
+});
+
+export type GetMemoriesInput = z.infer<typeof GetMemoriesInputSchema>;
+
 /** Project context upsert — content hard-capped at 8000 chars. */
 export const UpsertContextInputSchema = z.object({
   project_slug: z.string().min(1),

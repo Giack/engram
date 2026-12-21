@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   ArchiveInputSchema,
   GetBriefInputSchema,
+  GetMemoriesInputSchema,
   ProjectListInputSchema,
   ProjectUpsertInputSchema,
   SaveLessonInputSchema,
@@ -114,6 +115,12 @@ export const TOOL_DEFINITIONS: ToolDef[] = [
     inputSchema: zodToJsonSchema(SearchInputSchema),
   },
   {
+    name: "memory_get",
+    description:
+      "Fetch full memory bodies by UUID (1–20). Use to expand indexed ids from memory_get_brief. Missing/forbidden ids omitted. Optional format=markdown|json.",
+    inputSchema: zodToJsonSchema(GetMemoriesInputSchema),
+  },
+  {
     name: "memory_upsert_context",
     description:
       "Idempotent project context upsert by key (handoff/latest for session handoffs). Identical content is a no-op.",
@@ -145,4 +152,4 @@ export const TOOL_DEFINITIONS: ToolDef[] = [
   },
 ];
 
-export const SERVER_INSTRUCTIONS = `Engram shared memory MCP. Prefer memory_get_brief at task start (pass task_hint when useful). When omitted_lessons_count > 0, call memory_search. Discover or create projects with project_list / project_upsert before memory_upsert_context on a new slug. Persist durable project state and session handoffs with memory_upsert_context (handoff/latest). Save team knowledge with memory_save_lesson; personal prefs with memory_save_lesson({ scope: "user" }) (requires personal-write key). Download skill://shared-memory/SKILL.md for full workflow guidance.`;
+export const SERVER_INSTRUCTIONS = `Engram shared memory MCP. Prefer memory_get_brief at task start (pass task_hint when useful). Expand indexed brief ids with memory_get; when omitted_lessons_count > 0, call memory_search. Discover or create projects with project_list / project_upsert before memory_upsert_context on a new slug. Persist durable project state and session handoffs with memory_upsert_context (handoff/latest). Save team knowledge with memory_save_lesson; personal prefs with memory_save_lesson({ scope: "user" }) (requires personal-write key). Download skill://shared-memory/SKILL.md for full workflow guidance.`;

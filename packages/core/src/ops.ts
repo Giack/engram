@@ -23,6 +23,7 @@ import { meterRead, meterWrite } from "./metering.js";
 import {
   ArchiveInputSchema,
   GetBriefInputSchema,
+  GetMemoriesInputSchema,
   ProjectListInputSchema,
   ProjectUpsertInputSchema,
   SaveLessonInputSchema,
@@ -31,6 +32,7 @@ import {
   UpsertContextInputSchema,
   type ArchiveInput,
   type GetBriefInput,
+  type GetMemoriesInput,
   type ProjectListInput,
   type ProjectUpsertInput,
   type SaveLessonInput,
@@ -549,6 +551,105 @@ export interface SearchHit {
   score: number;
   logical_key: string | null;
   project_id: string | null;
+}
+
+/** Public memory shape returned by memory_get (active rows only). */
+export interface MemoryGetItem {
+  id: string;
+  scope: Memory["scope"];
+  title: string;
+  content: string;
+  tags: string[];
+  logical_key: string | null;
+  project_id: string | null;
+  pinned: boolean;
+  updated_at: Date;
+}
+
+/**
+ * Fetch full memory bodies by UUID.
+ * Missing / cross-tenant / non-allowlisted project / disallowed user-lesson
+ * ids are omitted (no existence oracle). Results preserve request order after
+ * dedupe. Only `status = 'active'` rows are returned (same as memory_search).
+ */
+export async function getMemoriesByIds(
+  pool: Pool,
+  auth: AuthContext,
+  rawInput: unknown,
+): Promise<{ memories: MemoryGetItem[] }> {
+  requirePermission(auth, "read");
+  const input: GetMemoriesInput = GetMemoriesInputSchema.parse(rawInput);
+
+  return withTenantTx(pool, auth, async (client) => {
+    const res = await client.query(
+      `
+      SELECT id, scope, title, content, tags, logical_key, project_id,
+             pinned, updated_at
+      FROM memories
+      WHERE id = ANY($1::uuid[])
+        AND status = 'active'
+      `,
+      [input.ids],
+    );
+
+    const byId = new Map<string, MemoryGetItem>();
+    for (const row of res.rows) {
+      const r = row as Record<string, unknown>;
+      const scope = r.scope as Memory["scope"];
+      const projectId = (r.project_id as string | null) ?? null;
+
+      // Defense in depth: RLS already hides other workspaces / other users'
+      // lessons and user rows when allow_user_read is false. App-layer
+      // allowlist is not in RLS — silently omit non-allowed project memories.
+      if (scope === "user" && !auth.allowUserLessonsRead) {
+        continue;
+      }
+      if (scope === "project" && auth.allowedProjectIds !== null) {
+        if (
+          !projectId ||
+          !auth.allowedProjectIds.includes(projectId)
+        ) {
+          continue;
+        }
+      }
+
+      byId.set(String(r.id), {
+        id: String(r.id),
+        scope,
+        title: String(r.title),
+        content: String(r.content),
+        tags: (r.tags as string[]) ?? [],
+        logical_key: (r.logical_key as string | null) ?? null,
+        project_id: projectId,
+        pinned: Boolean(r.pinned),
+        updated_at: new Date(r.updated_at as string | Date),
+      });
+    }
+
+    const memories = input.ids
+      .map((id) => byId.get(id))
+      .filter((m): m is MemoryGetItem => m !== undefined);
+
+    await meterRead(client, auth.workspaceId, 0);
+    return { memories };
+  });
+}
+
+/** Compact Markdown encoding of memory_get results. */
+export function formatMemoriesMarkdown(memories: MemoryGetItem[]): string {
+  if (memories.length === 0) {
+    return "memories=0\n";
+  }
+  const lines: string[] = [`memories=${memories.length}`, ""];
+  for (const m of memories) {
+    const key = m.logical_key ?? m.scope;
+    const tags = m.tags.length > 0 ? ` (${m.tags.join(", ")})` : "";
+    lines.push(`### [${m.id}] ${key}: ${m.title}${tags}`);
+    lines.push("");
+    lines.push(m.content);
+    lines.push("");
+  }
+  return lines.join("\n").trimEnd() + "\n";
 }
 
 export async function searchMemories(
@@ -1259,6 +1360,7 @@ export async function projectUpsert(
 
 export const memoryOps = {
   getBrief,
+  get: getMemoriesByIds,
   search: searchMemories,
   upsertContext,
   saveLesson,

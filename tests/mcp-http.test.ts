@@ -163,7 +163,7 @@ describe("MCP Streamable HTTP e2e", () => {
     expect(await res.text()).toBe("");
   });
 
-  it("tools/list returns all 7 tools with descriptions", async () => {
+  it("tools/list returns all 8 tools with descriptions", async () => {
     const { status, body } = await rpc(
       app,
       seed.keys.personalReadWrite,
@@ -175,6 +175,7 @@ describe("MCP Streamable HTTP e2e", () => {
       expect.arrayContaining([
         "memory_get_brief",
         "memory_search",
+        "memory_get",
         "memory_upsert_context",
         "memory_save_lesson",
         "memory_archive",
@@ -183,7 +184,7 @@ describe("MCP Streamable HTTP e2e", () => {
       ]),
     );
     expect(names).not.toContain("memory_save_personal_lesson");
-    expect(names).toHaveLength(7);
+    expect(names).toHaveLength(8);
     for (const t of body.result.tools) {
       expect(t.description.length).toBeGreaterThan(20);
       expect(t.inputSchema.type).toBe("object");
@@ -325,5 +326,47 @@ describe("MCP Streamable HTTP e2e", () => {
     expect(read.status).toBe(200);
     expect(read.body.result.contents[0].mimeType).toBe("text/markdown");
     expect(read.body.result.contents[0].text).toContain("memory_search");
+    expect(read.body.result.contents[0].text).toContain("memory_get");
+  });
+
+  it("tools/call memory_get expands ids as markdown by default", async () => {
+    const authBrief = await rpc(
+      app,
+      seed.keys.personalReadWrite,
+      "tools/call",
+      {
+        name: "memory_upsert_context",
+        arguments: {
+          project_slug: "ws_personal",
+          key: "decisions/log",
+          title: "Decisions",
+          content: "Decision body for memory_get MCP coverage.",
+          tags: ["decisions"],
+          source_agent: "mcp-http",
+        },
+      },
+    );
+    expect(authBrief.status).toBe(200);
+    const upserted = JSON.parse(authBrief.body.result.content[0].text);
+    const id = upserted.memory.id as string;
+
+    const md = await rpc(app, seed.keys.personalReadWrite, "tools/call", {
+      name: "memory_get",
+      arguments: { ids: [id] },
+    });
+    expect(md.status).toBe(200);
+    expect(md.body.result.isError).toBeFalsy();
+    const mdText = md.body.result.content[0].text as string;
+    expect(mdText.startsWith("memories=1")).toBe(true);
+    expect(mdText).toContain("Decision body for memory_get MCP coverage.");
+    expect(md.body.result.structuredContent.memories[0].id).toBe(id);
+
+    const json = await rpc(app, seed.keys.personalReadWrite, "tools/call", {
+      name: "memory_get",
+      arguments: { ids: [id], format: "json" },
+    });
+    const payload = JSON.parse(json.body.result.content[0].text);
+    expect(payload.memories).toHaveLength(1);
+    expect(payload.memories[0].content).toContain("memory_get MCP coverage");
   });
 });

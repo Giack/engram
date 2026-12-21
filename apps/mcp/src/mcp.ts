@@ -2,8 +2,10 @@ import type { Pool } from "pg";
 import {
   EngramError,
   GetBriefInputSchema,
+  GetMemoriesInputSchema,
   authenticateBearer,
   formatBriefMarkdown,
+  formatMemoriesMarkdown,
   memoryOps,
   type AuthContext,
   type EmbeddingProvider,
@@ -123,6 +125,14 @@ async function callTool(
         return toolMarkdown(formatBriefMarkdown(brief), brief);
       }
       return toolText(brief);
+    }
+    case "memory_get": {
+      const input = GetMemoriesInputSchema.parse(args);
+      const result = await memoryOps.get(pool, auth, args);
+      if (input.format === "markdown") {
+        return toolMarkdown(formatMemoriesMarkdown(result.memories), result);
+      }
+      return toolText(result);
     }
     case "memory_search":
       return toolText(await memoryOps.search(pool, auth, args, deps));
