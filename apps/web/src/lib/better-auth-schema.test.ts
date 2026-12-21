@@ -82,6 +82,11 @@ function expectedSqlType(fieldType: string | string[]): string {
       return "integer";
     case "date":
       return "timestamptz";
+    case "string[]":
+    case "number[]":
+    case "json":
+      // Better Auth postgres adapter stores arrays/json as jsonb.
+      return "jsonb";
     default:
       return "text";
   }

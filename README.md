@@ -126,10 +126,30 @@ Entrypoint: `apps/mcp/api/index.ts`. Skills sync on MCP build.
 | `DATABASE_APP_URL` | Same non-superuser URL as MCP (all tenant queries use `withTenantTx`) |
 | `DATABASE_URL` | Optional; Better Auth adapter prefers this when set |
 | `BETTER_AUTH_SECRET` | Required secret for session signing |
-| `BETTER_AUTH_URL` | Public origin of the web app (issuer / redirects) |
+| `BETTER_AUTH_URL` | Public origin of the web app (redirects / base URL) |
 | `NEXT_PUBLIC_APP_URL` | Same public origin (client) |
+| `OAUTH_ISSUER` | JWT `iss` + RFC 8414 issuer (web origin, **no** `/api/auth`) |
+| `MCP_RESOURCE_URL` | JWT `aud` / RFC 8707 resource (must match MCP project) |
 
-Better Auth tables are created by migration `20260325000000_engram_better_auth.sql` (`pnpm db:migrate`). Sessions map to Engram via `users.external_auth_id` + `workspaces.external_org_id` (organization plugin id). JWKS is served at `/api/auth/jwks` for MCP dual-auth (`OAUTH_ISSUER` / `OAUTH_JWKS_URL`).
+Better Auth tables are created by migrations `20260325000000_engram_better_auth.sql` + `20260327000000_engram_better_auth_oauth.sql` (`pnpm db:migrate`). Sessions map to Engram via `users.external_auth_id` + `workspaces.external_org_id` (organization plugin id). JWKS is served at `/api/auth/jwks`. OAuth 2.1 + PKCE + Dynamic Client Registration live under `/api/auth/oauth2/*`; discovery is at `/.well-known/oauth-authorization-server`.
+
+### Dual-auth wiring (MCP ↔ web)
+
+On the **MCP** Vercel project (`engram`):
+
+| Name | Example |
+| --- | --- |
+| `AUTH_MODE` | `dual` |
+| `OAUTH_ISSUER` | `https://engram-web-eight.vercel.app` |
+| `OAUTH_JWKS_URL` | `https://engram-web-eight.vercel.app/api/auth/jwks` |
+| `MCP_RESOURCE_URL` | `https://engram-seven-ruby.vercel.app/mcp` |
+
+On the **web** Vercel project (`engram-web`):
+
+| Name | Example |
+| --- | --- |
+| `OAUTH_ISSUER` | `https://engram-web-eight.vercel.app` |
+| `MCP_RESOURCE_URL` | `https://engram-seven-ruby.vercel.app/mcp` |
 
 ## Client configs
 
