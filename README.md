@@ -131,6 +131,8 @@ Or via MCP: `skills/list` / `resources/read` on `skill://shared-memory/SKILL.md`
 | `memory_save_lesson` | Workspace lesson (optional `pinned`) |
 | `memory_save_personal_lesson` | User lesson (RLS-enforced write, optional `pinned`) |
 | `memory_archive` | Archive / supersede |
+| `project_list` | List workspace projects (allowlist-aware) |
+| `project_upsert` | Create/update project by slug |
 
 ## Import Giack/context (Phase 2)
 

@@ -59,10 +59,22 @@ Save a **user**-scoped personal lesson (`tags` min 1).
 ### memory_archive
 Archive or supersede a memory by `memory_id` (optional `superseded_by`).
 
+### project_list
+Discover existing project slugs in the workspace (ordered by slug). Honors `allowed_project_ids` for project-scoped keys.
+
+### project_upsert
+Create or update a project by `slug` before calling `memory_upsert_context` on a new project, or to set `repo_url` / `default_tags`.
+
+- Required: `slug`, `name`.
+- Optional: `repo_url` (omitted keeps existing; `null` clears), `default_tags` (omitted keeps existing; `[]` clears; max 10, same tag tokens as memories).
+- `repo_url` is stored/looked up in canonical form (`github.com/owner/repo`).
+- Requires write permission. Project-scoped keys cannot create projects or modify projects outside their allowlist.
+
 ## Guidance
 
-1. Start with `memory_get_brief` for the current project (include `task_hint` when you know the task).
-2. If `omitted_lessons_count > 0`, call `memory_search` for targeted lookup.
-3. Persist durable decisions, status, and **session handoffs** with `memory_upsert_context` (`handoff/latest` for handoffs).
-4. Prefer workspace lessons for team knowledge; personal lessons only for user-specific preferences.
-5. Pin only high-priority lessons that should always appear in briefs.
+1. Use `project_list` when you need existing slugs; `project_upsert` to ensure a project exists (or update `default_tags`) before writing context.
+2. Start with `memory_get_brief` for the current project (include `task_hint` when you know the task).
+3. If `omitted_lessons_count > 0`, call `memory_search` for targeted lookup.
+4. Persist durable decisions, status, and **session handoffs** with `memory_upsert_context` (`handoff/latest` for handoffs).
+5. Prefer workspace lessons for team knowledge; personal lessons only for user-specific preferences.
+6. Pin only high-priority lessons that should always appear in briefs.

@@ -23,13 +23,24 @@ export const TagSchema = z
 
 export type Tag = z.infer<typeof TagSchema>;
 
+/**
+ * Shared tag list for memories and project.default_tags:
+ * same Tag tokens, max 10 items, deduplicated (order-preserving).
+ */
+export const TagsListSchema = z
+  .array(TagSchema)
+  .max(10)
+  .transform((tags) => Array.from(new Set(tags)));
+
+export type TagsList = z.infer<typeof TagsListSchema>;
+
 const TitleSchema = z.string().min(3).max(140);
 
 export const GetBriefInputSchema = z
   .object({
     project_slug: z.string().min(1).optional(),
     repo_url: z.string().min(1).optional(),
-    tags: z.array(TagSchema).optional(),
+    tags: TagsListSchema.optional(),
     include_personal_lessons: z.boolean().default(true),
     max_tokens: z.number().int().min(300).max(4000).default(1800),
     /** Optional FTS / hybrid relevance hint for workspace + user lessons. */
@@ -48,7 +59,7 @@ export const SearchInputSchema = z.object({
     .array(MemoryScopeSchema)
     .min(1)
     .default(["project", "workspace", "user"]),
-  tags: z.array(TagSchema).optional(),
+  tags: TagsListSchema.optional(),
   limit: z.number().int().min(1).max(25).default(10),
 });
 
@@ -60,7 +71,7 @@ export const UpsertContextInputSchema = z.object({
   key: LogicalKeySchema,
   title: TitleSchema,
   content: z.string().min(1).max(8000),
-  tags: z.array(TagSchema).default([]),
+  tags: TagsListSchema.default([]),
   source_agent: z.string().min(1),
 });
 
@@ -73,7 +84,9 @@ export type UpsertProjectContextInput = UpsertContextInput;
 export const SaveLessonInputSchema = z.object({
   title: TitleSchema,
   content: z.string().min(1).max(4000),
-  tags: z.array(TagSchema).min(1),
+  tags: TagsListSchema.refine((tags) => tags.length >= 1, {
+    message: "at least one tag required",
+  }),
   source_agent: z.string().min(1),
   pinned: z.boolean().default(false),
 });
@@ -91,3 +104,33 @@ export const ArchiveInputSchema = z.object({
 });
 
 export type ArchiveInput = z.infer<typeof ArchiveInputSchema>;
+
+/** Project slug: trimmed lowercase kebab, 1–64 chars. */
+export const ProjectSlugSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9][a-z0-9-]{0,63}$/, {
+    message: "slug must match /^[a-z0-9][a-z0-9-]{0,63}$/",
+  });
+
+export type ProjectSlug = z.infer<typeof ProjectSlugSchema>;
+
+/** project_list takes no arguments. */
+export const ProjectListInputSchema = z.object({}).strict();
+
+export type ProjectListInput = z.infer<typeof ProjectListInputSchema>;
+
+/**
+ * project_upsert input.
+ * - `repo_url` omitted → keep existing on update; explicit `null` clears to NULL.
+ * - `default_tags` omitted → keep existing; `[]` clears to `{}`.
+ */
+export const ProjectUpsertInputSchema = z.object({
+  slug: ProjectSlugSchema,
+  name: z.string().trim().min(1).max(120),
+  repo_url: z.string().min(3).max(240).nullable().optional(),
+  default_tags: TagsListSchema.optional(),
+});
+
+export type ProjectUpsertInput = z.infer<typeof ProjectUpsertInputSchema>;

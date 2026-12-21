@@ -2,6 +2,8 @@ import { z } from "zod";
 import {
   ArchiveInputSchema,
   GetBriefInputSchema,
+  ProjectListInputSchema,
+  ProjectUpsertInputSchema,
   SaveLessonInputSchema,
   SavePersonalLessonInputSchema,
   SearchInputSchema,
@@ -15,6 +17,14 @@ function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
   }
   if (schema instanceof z.ZodOptional) {
     return zodToJsonSchema(schema._def.innerType as z.ZodTypeAny);
+  }
+  if (schema instanceof z.ZodNullable) {
+    const inner = zodToJsonSchema(schema._def.innerType as z.ZodTypeAny);
+    const innerType = inner["type"];
+    if (typeof innerType === "string") {
+      return { ...inner, type: [innerType, "null"] };
+    }
+    return { anyOf: [inner, { type: "null" }] };
   }
   if (schema instanceof z.ZodEffects) {
     return zodToJsonSchema(schema._def.schema as z.ZodTypeAny);
@@ -74,6 +84,9 @@ function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
     if (schema._def.minLength?.value !== undefined) {
       out["minItems"] = schema._def.minLength.value;
     }
+    if (schema._def.maxLength?.value !== undefined) {
+      out["maxItems"] = schema._def.maxLength.value;
+    }
     return out;
   }
   if (schema instanceof z.ZodEnum) {
@@ -125,6 +138,18 @@ export const TOOL_DEFINITIONS: ToolDef[] = [
       "Archive or supersede a memory by id within tenant boundaries. Optional superseded_by uuid.",
     inputSchema: zodToJsonSchema(ArchiveInputSchema),
   },
+  {
+    name: "project_list",
+    description:
+      "List projects in the authenticated workspace (slug ASC). Honors allowed_project_ids when the API key is project-scoped. Requires read permission.",
+    inputSchema: zodToJsonSchema(ProjectListInputSchema),
+  },
+  {
+    name: "project_upsert",
+    description:
+      "Create or update a project by slug (idempotent on workspace+slug). Use before memory_upsert_context on a new project, or to set repo_url / default_tags. Requires write permission; project-scoped keys cannot create projects.",
+    inputSchema: zodToJsonSchema(ProjectUpsertInputSchema),
+  },
 ];
 
-export const SERVER_INSTRUCTIONS = `Engram shared memory MCP. Prefer memory_get_brief at task start (pass task_hint when useful). When omitted_lessons_count > 0, call memory_search. Persist durable project state and session handoffs with memory_upsert_context (handoff/latest). Save team knowledge with memory_save_lesson; personal preferences with memory_save_personal_lesson (requires personal-write key). Download skill://shared-memory/SKILL.md for full workflow guidance.`;
+export const SERVER_INSTRUCTIONS = `Engram shared memory MCP. Prefer memory_get_brief at task start (pass task_hint when useful). When omitted_lessons_count > 0, call memory_search. Discover or create projects with project_list / project_upsert before memory_upsert_context on a new slug. Persist durable project state and session handoffs with memory_upsert_context (handoff/latest). Save team knowledge with memory_save_lesson; personal preferences with memory_save_personal_lesson (requires personal-write key). Download skill://shared-memory/SKILL.md for full workflow guidance.`;
