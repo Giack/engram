@@ -10,3 +10,5 @@ coverage/
 package-lock.json
 .npm-cache/
 .vercel/
+.env*
+!.env.example
