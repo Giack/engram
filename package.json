@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "db:migrate": "tsx scripts/migrate.ts",
+    "backfill-embeddings": "tsx scripts/backfill-embeddings.ts",
     "db:backfill-embeddings": "tsx scripts/backfill-embeddings.ts",
     "import-context": "tsx scripts/import-context.ts",
     "dev:mcp": "pnpm --filter @engram/mcp dev",

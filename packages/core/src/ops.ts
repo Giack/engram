@@ -292,13 +292,16 @@ async function matchLessonsByTaskHint(
       ? `workspace_id = $${params.push(auth.workspaceId)}`
       : `owner_user_id = $${params.push(auth.userId)}`;
 
-  if (queryVec) {
+  const provider = deps?.embeddings;
+  if (queryVec && provider) {
     params.push(toVectorLiteral(queryVec));
     const embParam = params.length;
+    params.push(provider.model);
+    const modelParam = params.length;
     const res = await client.query(
       `
       WITH base AS (
-        SELECT id, tsv, embedding
+        SELECT id, tsv, embedding, embedding_model
         FROM memories
         WHERE status = 'active'
           AND scope = $2
@@ -321,6 +324,7 @@ async function matchLessonsByTaskHint(
                ) AS rank_vec
         FROM base
         WHERE embedding IS NOT NULL
+          AND embedding_model = $${modelParam}
       )
       SELECT
         coalesce(fts.id, vec.id) AS id,
@@ -593,9 +597,12 @@ export async function searchMemories(
 
     const whereBase = baseFilters.join(" AND ");
 
-    if (queryVec) {
+    const provider = deps?.embeddings;
+    if (queryVec && provider) {
       params.push(toVectorLiteral(queryVec));
       const embParam = params.length;
+      params.push(provider.model);
+      const modelParam = params.length;
       params.push(input.limit);
       const limitParam = params.length;
 
@@ -603,7 +610,7 @@ export async function searchMemories(
         `
         WITH base AS (
           SELECT id, scope, title, content, tags, logical_key, project_id,
-                 tsv, embedding, updated_at
+                 tsv, embedding, embedding_model, updated_at
           FROM memories
           WHERE ${whereBase}
         ),
@@ -624,6 +631,7 @@ export async function searchMemories(
                  ) AS rank_vec
           FROM base
           WHERE embedding IS NOT NULL
+            AND embedding_model = $${modelParam}
         ),
         fused AS (
           SELECT
@@ -702,17 +710,44 @@ async function storeEmbeddingIfPossible(
   client: PoolClient,
   memoryId: string,
   embedding: number[] | null,
+  model: string | null,
 ): Promise<void> {
-  if (!embedding) return;
   if (!(await hasEmbeddingColumn(client))) return;
   try {
-    await client.query(
-      `UPDATE memories SET embedding = $2::halfvec(1536) WHERE id = $1`,
-      [memoryId, toVectorLiteral(embedding)],
-    );
+    if (embedding && model) {
+      await client.query(
+        `
+        UPDATE memories SET
+          embedding = $2::halfvec(1536),
+          embedding_model = $3,
+          embedding_updated_at = now()
+        WHERE id = $1
+        `,
+        [memoryId, toVectorLiteral(embedding), model],
+      );
+    } else {
+      await client.query(
+        `
+        UPDATE memories SET
+          embedding = NULL,
+          embedding_model = NULL,
+          embedding_updated_at = NULL
+        WHERE id = $1
+        `,
+        [memoryId],
+      );
+    }
   } catch {
     // Embedding storage must never fail the write.
   }
+}
+
+function embeddingModelOrNull(
+  deps: MemoryOpsDeps | undefined,
+  embedding: number[] | null,
+): string | null {
+  if (!embedding) return null;
+  return deps?.embeddings?.model ?? null;
 }
 
 export async function upsertContext(
@@ -795,7 +830,12 @@ export async function upsertContext(
         ],
       );
       const memory = mapMemory(updated.rows[0] as Record<string, unknown>);
-      await storeEmbeddingIfPossible(client, memory.id, embedding);
+      await storeEmbeddingIfPossible(
+        client,
+        memory.id,
+        embedding,
+        embeddingModelOrNull(deps, embedding),
+      );
       await meterWrite(client, auth.workspaceId);
       return { memory, created: false, revised: true };
     }
@@ -823,7 +863,12 @@ export async function upsertContext(
       ],
     );
     const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
-    await storeEmbeddingIfPossible(client, memory.id, embedding);
+    await storeEmbeddingIfPossible(
+      client,
+      memory.id,
+      embedding,
+      embeddingModelOrNull(deps, embedding),
+    );
     await meterWrite(client, auth.workspaceId);
     return { memory, created: true, revised: false };
   });
@@ -889,7 +934,12 @@ export async function saveLesson(
       ],
     );
     const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
-    await storeEmbeddingIfPossible(client, memory.id, embedding);
+    await storeEmbeddingIfPossible(
+      client,
+      memory.id,
+      embedding,
+      embeddingModelOrNull(deps, embedding),
+    );
     await meterWrite(client, auth.workspaceId);
     return { memory, deduped: false };
   });
@@ -957,7 +1007,12 @@ export async function savePersonalLesson(
         ],
       );
       const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
-      await storeEmbeddingIfPossible(client, memory.id, embedding);
+      await storeEmbeddingIfPossible(
+        client,
+        memory.id,
+        embedding,
+        embeddingModelOrNull(deps, embedding),
+      );
       await meterWrite(client, auth.workspaceId);
       return { memory, deduped: false };
     });

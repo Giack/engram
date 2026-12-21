@@ -21,6 +21,7 @@ import {
 
 /** Deterministic fake embedder — no network. */
 class FakeEmbeddingProvider implements EmbeddingProvider {
+  readonly model = "openai/text-embedding-3-small";
   readonly dimensions = 1536;
   calls: string[][] = [];
 
@@ -337,12 +338,15 @@ describe("Engram Phase 2.5 + 3", () => {
 
     expect(fake.calls.length).toBeGreaterThan(0);
 
-    // Confirm embeddings persisted
+    // Confirm embeddings + model metadata persisted
     const { rows: embRows } = await adminPool.query(
-      `SELECT id, embedding IS NOT NULL AS has_emb FROM memories WHERE id = ANY($1::uuid[])`,
+      `SELECT id, embedding IS NOT NULL AS has_emb, embedding_model, embedding_updated_at
+       FROM memories WHERE id = ANY($1::uuid[])`,
       [[ftsHeavy.memory.id, vecHeavy.memory.id]],
     );
     expect(embRows.every((r) => r.has_emb)).toBe(true);
+    expect(embRows.every((r) => r.embedding_model === fake.model)).toBe(true);
+    expect(embRows.every((r) => r.embedding_updated_at != null)).toBe(true);
 
     const { hits } = await memoryOps.search(
       appPool,
@@ -374,6 +378,7 @@ describe("Engram Phase 2.5 + 3", () => {
     );
 
     const boom: EmbeddingProvider = {
+      model: "openai/text-embedding-3-small",
       dimensions: 1536,
       embed: async () => {
         throw new Error("network down");
@@ -393,15 +398,119 @@ describe("Engram Phase 2.5 + 3", () => {
     );
 
     const { rows } = await adminPool.query(
-      `SELECT embedding FROM memories WHERE id = $1`,
+      `SELECT embedding, embedding_model, embedding_updated_at FROM memories WHERE id = $1`,
       [saved.memory.id],
     );
     expect(rows[0].embedding).toBeNull();
+    expect(rows[0].embedding_model).toBeNull();
+    expect(rows[0].embedding_updated_at).toBeNull();
 
     await adminPool.query(
       `UPDATE workspaces SET embeddings_mode = 'none' WHERE id = $1`,
       [seed.wsPersonal.id],
     );
+  });
+
+  it("vector ranking excludes mismatched embedding_model; FTS still matches", async () => {
+    const auth = await authenticateBearer(
+      appPool,
+      `Bearer ${seed.keys.personalReadWrite}`,
+    );
+    await adminPool.query(
+      `UPDATE workspaces SET embeddings_mode = 'standard' WHERE id = $1`,
+      [seed.wsPersonal.id],
+    );
+
+    const current = await memoryOps.saveLesson(
+      appPool,
+      auth,
+      {
+        title: "Current model vector lesson",
+        content: "Unique mismatch-token alpha with vector search signal",
+        tags: ["mismatch"],
+        source_agent: "phase3",
+      },
+      deps,
+    );
+    const stale = await memoryOps.saveLesson(
+      appPool,
+      auth,
+      {
+        title: "Stale model vector lesson",
+        content: "Unique mismatch-token beta with vector search signal",
+        tags: ["mismatch"],
+        source_agent: "phase3",
+      },
+      deps,
+    );
+
+    // Force stale row onto another model while keeping a strong vector.
+    const staleVec = new Array(1536).fill(0);
+    staleVec[3] = 1;
+    await adminPool.query(
+      `
+      UPDATE memories SET
+        embedding = $2::halfvec(1536),
+        embedding_model = 'other/model',
+        embedding_updated_at = now()
+      WHERE id = $1
+      `,
+      [stale.memory.id, toVectorLiteral(staleVec)],
+    );
+
+    const { hits } = await memoryOps.search(
+      appPool,
+      auth,
+      { query: "vector search mismatch-token", limit: 10 },
+      deps,
+    );
+
+    expect(hits.some((h) => h.id === current.memory.id)).toBe(true);
+    // FTS still surfaces the stale-model row; vector CTE must not.
+    expect(hits.some((h) => h.id === stale.memory.id)).toBe(true);
+
+    const { rows: ranked } = await adminPool.query(
+      `
+      SELECT id FROM memories
+      WHERE id = ANY($1::uuid[])
+        AND embedding IS NOT NULL
+        AND embedding_model = $2
+      `,
+      [[current.memory.id, stale.memory.id], fake.model],
+    );
+    expect(ranked.map((r) => r.id)).toEqual([current.memory.id]);
+
+    await adminPool.query(
+      `UPDATE workspaces SET embeddings_mode = 'none' WHERE id = $1`,
+      [seed.wsPersonal.id],
+    );
+  });
+
+  it("embeddings_mode=none leaves embedding_model NULL", async () => {
+    const auth = await authenticateBearer(
+      appPool,
+      `Bearer ${seed.keys.personalReadWrite}`,
+    );
+    fake.calls = [];
+    const saved = await memoryOps.saveLesson(
+      appPool,
+      auth,
+      {
+        title: "Mode none metadata",
+        content: "Must leave embedding fields null",
+        tags: ["test"],
+        source_agent: "phase3",
+      },
+      deps,
+    );
+    expect(fake.calls).toHaveLength(0);
+    const { rows } = await adminPool.query(
+      `SELECT embedding, embedding_model, embedding_updated_at FROM memories WHERE id = $1`,
+      [saved.memory.id],
+    );
+    expect(rows[0].embedding).toBeNull();
+    expect(rows[0].embedding_model).toBeNull();
+    expect(rows[0].embedding_updated_at).toBeNull();
   });
 
   it("quota caps: workspace max 5 / user max 3 with matching relevance", async () => {
