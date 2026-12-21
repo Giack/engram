@@ -10,9 +10,11 @@ Package manager: **pnpm** (`packageManager` pinned in root `package.json`).
 skills/shared-memory/SKILL.md   # Agent skill SSOT (synced into apps/mcp/skills)
 packages/core/                  # Types, Zod, auth, withTenantTx, ops
 apps/mcp/                       # Hono MCP server (Node / Docker / Vercel)
-scripts/import-context.ts       # Giack/context → Engram import
-db/migrations/                  # DDL + FORCE RLS (Neon Postgres)
-tests/                          # 5 isolation gates + MCP HTTP e2e
+scripts/migrate.ts              # Idempotent SQL migrator (pnpm db:migrate)
+Dockerfile                      # Multi-stage Node 22 Alpine (ARG APP=mcp)
+docker-compose.yml              # pgvector:pg17 + migrate + engram-mcp
+db/migrations/                  # DDL + FORCE RLS
+tests/                          # Isolation gates + MCP HTTP e2e
 ```
 
 ## Prerequisites
@@ -48,12 +50,29 @@ pnpm build
 
 ```bash
 pnpm dev:mcp
-# GET  /health
+# GET  /health    (liveness, no DB)
+# GET  /healthz   (readiness: SELECT 1 against Postgres)
 # GET  /skills/shared-memory/SKILL.md
-# POST /mcp   (Bearer API key, JSON-RPC)
+# POST /mcp       (Bearer API key, JSON-RPC)
 ```
 
-Production image: `apps/mcp/Dockerfile` (Fly.io / any container host) — builds with pnpm.
+### Self-hosted Docker
+
+Requires Docker Compose. Brings up `pgvector/pgvector:pg17` + Engram MCP (migrations run once via the `migrate` service).
+
+```bash
+docker compose up --build
+# GET  http://127.0.0.1:8787/healthz
+# POST http://127.0.0.1:8787/mcp
+```
+
+Image build (MCP only; `APP=web` reserved for a later PR):
+
+```bash
+docker build -f Dockerfile --build-arg APP=mcp -t engram-mcp .
+```
+
+Embeddings stay off by default (`embeddings_mode=none`). For local Ollama/TEI, set `EMBEDDING_BASE_URL` (and optional `EMBEDDING_MODEL`) on `engram-mcp` — no Vercel env vars required.
 
 ### Env vars
 
@@ -64,6 +83,8 @@ Production image: `apps/mcp/Dockerfile` (Fly.io / any container host) — builds
 | `PORT` / `HOST` | Local/Docker listen (default `8787` / `0.0.0.0`) |
 | `SKILLS_DIR` | Override skills root (default `apps/mcp/skills` after sync) |
 | `PG_POOL_MAX` | Optional pool size (default `5` on serverless) |
+| `SKIP_MIGRATE` | Docker entrypoint: `1` skips migrate when compose already ran it |
+| `EMBEDDING_BASE_URL` | Optional OpenAI-compatible embeddings base (Ollama/TEI/Gateway) |
 
 ## Deploy on Vercel (Node.js Fluid Compute)
 

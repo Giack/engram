@@ -1,6 +1,10 @@
 import { Hono } from "hono";
 import type { Pool } from "pg";
 import type { EmbeddingProvider } from "@engram/core";
+import {
+  checkPostgresHealth,
+  DEFAULT_HEALTHZ_TIMEOUT_MS,
+} from "./healthz.js";
 import { handleJsonRpc, getSkillMarkdownFile } from "./mcp.js";
 import { defaultSkillsRoot } from "./skills.js";
 
@@ -8,13 +12,24 @@ export interface CreateAppOptions {
   pool: Pool;
   skillsRoot?: string;
   embeddings?: EmbeddingProvider | null;
+  /** Override readiness probe timeout (tests). */
+  healthzTimeoutMs?: number;
 }
 
 export function createApp(opts: CreateAppOptions): Hono {
   const app = new Hono();
   const skillsRoot = opts.skillsRoot ?? defaultSkillsRoot();
+  const healthzTimeoutMs =
+    opts.healthzTimeoutMs ?? DEFAULT_HEALTHZ_TIMEOUT_MS;
 
+  // Liveness (no DB) — kept for existing clients / Vercel probes.
   app.get("/health", (c) => c.json({ ok: true, service: "engram" }, 200));
+
+  // Readiness — verifies Postgres connectivity; unauthenticated.
+  app.get("/healthz", async (c) => {
+    const result = await checkPostgresHealth(opts.pool, healthzTimeoutMs);
+    return c.json({ ok: result.ok }, result.status);
+  });
 
   app.get("/skills/shared-memory/SKILL.md", (c) => {
     const md = getSkillMarkdownFile(skillsRoot);

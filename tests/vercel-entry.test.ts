@@ -49,6 +49,10 @@ describe("Vercel Hono entry (api/index default export)", () => {
     expect(health.status).toBe(200);
     expect(await health.json()).toMatchObject({ ok: true });
 
+    const healthz = await app.request("/healthz");
+    expect(healthz.status).toBe(200);
+    expect(await healthz.json()).toEqual({ ok: true });
+
     const skill = await app.request("/skills/shared-memory/SKILL.md");
     expect(skill.status).toBe(200);
     expect(skill.headers.get("content-type")).toMatch(/text\/markdown/);
