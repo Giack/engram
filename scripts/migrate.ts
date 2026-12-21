@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 /**
- * Apply supabase/migrations/*.sql in lexicographic order against DATABASE_URL.
+ * Apply db/migrations/*.sql in lexicographic order against DATABASE_URL.
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +12,7 @@ if (!databaseUrl) {
   process.exit(1);
 }
 
-const migrationsDir = join(process.cwd(), "supabase/migrations");
+const migrationsDir = join(process.cwd(), "db/migrations");
 
 async function main() {
   const client = new pg.Client({ connectionString: databaseUrl });

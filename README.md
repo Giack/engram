@@ -11,7 +11,7 @@ skills/shared-memory/SKILL.md   # Agent skill SSOT (synced into apps/mcp/skills)
 packages/core/                  # Types, Zod, auth, withTenantTx, ops
 apps/mcp/                       # Hono MCP server (Node / Docker / Vercel)
 scripts/import-context.ts       # Giack/context → Engram import
-supabase/migrations/            # DDL + FORCE RLS
+db/migrations/                  # DDL + FORCE RLS (Neon Postgres)
 tests/                          # 5 isolation gates + MCP HTTP e2e
 ```
 

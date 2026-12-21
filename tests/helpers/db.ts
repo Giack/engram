@@ -33,7 +33,7 @@ export async function resetAndMigrate(): Promise<void> {
       GRANT USAGE ON SCHEMA public TO engram_app;
     `);
 
-    const migrationsDir = join(process.cwd(), "supabase/migrations");
+    const migrationsDir = join(process.cwd(), "db/migrations");
     const files = readdirSync(migrationsDir)
       .filter((f) => f.endsWith(".sql"))
       .sort();
