@@ -163,7 +163,7 @@ describe("MCP Streamable HTTP e2e", () => {
     expect(await res.text()).toBe("");
   });
 
-  it("tools/list returns all 8 tools with descriptions", async () => {
+  it("tools/list returns all 7 tools with descriptions", async () => {
     const { status, body } = await rpc(
       app,
       seed.keys.personalReadWrite,
@@ -177,21 +177,28 @@ describe("MCP Streamable HTTP e2e", () => {
         "memory_search",
         "memory_upsert_context",
         "memory_save_lesson",
-        "memory_save_personal_lesson",
         "memory_archive",
         "project_list",
         "project_upsert",
       ]),
     );
-    expect(names).toHaveLength(8);
+    expect(names).not.toContain("memory_save_personal_lesson");
+    expect(names).toHaveLength(7);
     for (const t of body.result.tools) {
       expect(t.description.length).toBeGreaterThan(20);
       expect(t.inputSchema.type).toBe("object");
     }
+    const saveLesson = body.result.tools.find(
+      (t: { name: string }) => t.name === "memory_save_lesson",
+    );
+    expect(saveLesson.inputSchema.properties.scope.enum).toEqual([
+      "workspace",
+      "user",
+    ]);
   });
 
-  it("tools/call memory_get_brief works", async () => {
-    const { status, body } = await rpc(
+  it("tools/call memory_get_brief defaults to markdown; json format works", async () => {
+    const md = await rpc(
       app,
       seed.keys.personalReadWrite,
       "tools/call",
@@ -200,11 +207,71 @@ describe("MCP Streamable HTTP e2e", () => {
         arguments: { project_slug: "ws_personal", max_tokens: 600 },
       },
     );
+    expect(md.status).toBe(200);
+    expect(md.body.result.isError).toBeFalsy();
+    const mdText = md.body.result.content[0].text as string;
+    expect(mdText.startsWith("# ws_personal")).toBe(true);
+    expect(mdText).toContain("tokens=");
+
+    const { status, body } = await rpc(
+      app,
+      seed.keys.personalReadWrite,
+      "tools/call",
+      {
+        name: "memory_get_brief",
+        arguments: {
+          project_slug: "ws_personal",
+          max_tokens: 600,
+          format: "json",
+        },
+      },
+    );
     expect(status).toBe(200);
     expect(body.result.isError).toBeFalsy();
     const payload = JSON.parse(body.result.content[0].text);
     expect(payload.project.slug).toBe("ws_personal");
     expect(payload.tokens_used).toBeLessThanOrEqual(600);
+    expect(mdText.length).toBeLessThan(body.result.content[0].text.length);
+  });
+
+  it("tools/call memory_save_lesson scope=user respects RLS", async () => {
+    const denied = await rpc(
+      app,
+      seed.keys.companyReadWriteNoUserWrite,
+      "tools/call",
+      {
+        name: "memory_save_lesson",
+        arguments: {
+          title: "Should Fail Personal",
+          content: "RLS must reject this personal lesson",
+          tags: ["test"],
+          source_agent: "mcp-http",
+          scope: "user",
+        },
+      },
+    );
+    expect(denied.status).toBe(200);
+    expect(denied.body.result.isError).toBe(true);
+
+    const okSave = await rpc(
+      app,
+      seed.keys.personalReadWrite,
+      "tools/call",
+      {
+        name: "memory_save_lesson",
+        arguments: {
+          title: "Personal Pref Via Scope",
+          content: "Prefer compact briefs",
+          tags: ["style"],
+          source_agent: "mcp-http",
+          scope: "user",
+        },
+      },
+    );
+    expect(okSave.status).toBe(200);
+    expect(okSave.body.result.isError).toBeFalsy();
+    const saved = JSON.parse(okSave.body.result.content[0].text);
+    expect(saved.memory.scope).toBe("user");
   });
 
   it("tools/call project_list and project_upsert dispatch", async () => {

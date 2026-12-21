@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { assertProjectAllowed, requirePermission } from "./auth.js";
 import {
+  applyBriefDetail,
   isLessonRelevant,
   packBriefWithQuotas,
   rankLessonCandidates,
@@ -520,11 +521,12 @@ export async function getBrief(
     const includedLessonIds = new Set(
       brief.items.filter((i) => i.scope !== "project").map((i) => i.id),
     );
-    const result: BriefResult = {
+    const withOmitted: BriefResult = {
       ...brief,
       omitted_lessons_count:
         workspaceLessons.length + userLessons.length - includedLessonIds.size,
     };
+    const result = applyBriefDetail(withOmitted, input.detail);
 
     const hitLessons = [...relevantWs, ...relevantUser].filter((m) =>
       includedLessonIds.has(m.id),
@@ -883,103 +885,43 @@ export async function upsertContext(
   });
 }
 
-export async function saveLesson(
+async function insertLesson(
   pool: Pool,
   auth: AuthContext,
-  rawInput: unknown,
+  input: SaveLessonInput,
   deps?: MemoryOpsDeps,
 ): Promise<{ memory: Memory; deduped: boolean }> {
-  requirePermission(auth, "write");
-  const input: SaveLessonInput = SaveLessonInputSchema.parse(rawInput);
   const hash = contentHash(input.title, input.content);
+  const scope = input.scope;
 
-  return withTenantTx(pool, auth, async (client) => {
-    const existing = await client.query(
-      `
-      SELECT * FROM memories
-      WHERE scope = 'workspace'
-        AND workspace_id = $1
-        AND owner_user_id = $2
-        AND content_hash = $3
-        AND status = 'active'
-      LIMIT 1
-      `,
-      [auth.workspaceId, auth.userId, hash],
-    );
-    if (existing.rows[0]) {
-      await meterWrite(client, auth.workspaceId);
-      return {
-        memory: mapMemory(existing.rows[0] as Record<string, unknown>),
-        deduped: true,
-      };
-    }
+  const run = async () =>
+    withTenantTx(pool, auth, async (client) => {
+      const existing =
+        scope === "workspace"
+          ? await client.query(
+              `
+              SELECT * FROM memories
+              WHERE scope = 'workspace'
+                AND workspace_id = $1
+                AND owner_user_id = $2
+                AND content_hash = $3
+                AND status = 'active'
+              LIMIT 1
+              `,
+              [auth.workspaceId, auth.userId, hash],
+            )
+          : await client.query(
+              `
+              SELECT * FROM memories
+              WHERE scope = 'user'
+                AND owner_user_id = $1
+                AND content_hash = $2
+                AND status = 'active'
+              LIMIT 1
+              `,
+              [auth.userId, hash],
+            );
 
-    const mode = await getWorkspaceEmbeddingsMode(client, auth.workspaceId);
-    const embedding = await maybeEmbedText(
-      deps,
-      mode,
-      `${input.title}\n${input.content}`,
-    );
-
-    const inserted = await client.query(
-      `
-      INSERT INTO memories (
-        scope, workspace_id, project_id, owner_user_id,
-        title, content, tags, source_agent, content_hash, pinned
-      ) VALUES (
-        'workspace', $1, NULL, $2, $3, $4, $5, $6, $7, $8
-      )
-      RETURNING *
-      `,
-      [
-        auth.workspaceId,
-        auth.userId,
-        input.title,
-        input.content,
-        input.tags,
-        input.source_agent,
-        hash,
-        input.pinned,
-      ],
-    );
-    const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
-    await storeEmbeddingIfPossible(
-      client,
-      memory.id,
-      embedding,
-      embeddingModelOrNull(deps, embedding),
-    );
-    await meterWrite(client, auth.workspaceId);
-    return { memory, deduped: false };
-  });
-}
-
-export async function savePersonalLesson(
-  pool: Pool,
-  auth: AuthContext,
-  rawInput: unknown,
-  deps?: MemoryOpsDeps,
-): Promise<{ memory: Memory; deduped: boolean }> {
-  requirePermission(auth, "write");
-  const input: SavePersonalLessonInput =
-    SavePersonalLessonInputSchema.parse(rawInput);
-  const hash = contentHash(input.title, input.content);
-
-  // RLS enforces allow_user_write. App must not soft-block the INSERT —
-  // when allow_user_lessons_write=false the DB rejects with an RLS error.
-  try {
-    return await withTenantTx(pool, auth, async (client) => {
-      const existing = await client.query(
-        `
-        SELECT * FROM memories
-        WHERE scope = 'user'
-          AND owner_user_id = $1
-          AND content_hash = $2
-          AND status = 'active'
-        LIMIT 1
-        `,
-        [auth.userId, hash],
-      );
       if (existing.rows[0]) {
         await meterWrite(client, auth.workspaceId);
         return {
@@ -995,26 +937,50 @@ export async function savePersonalLesson(
         `${input.title}\n${input.content}`,
       );
 
-      const inserted = await client.query(
-        `
-        INSERT INTO memories (
-          scope, workspace_id, project_id, owner_user_id,
-          title, content, tags, source_agent, content_hash, pinned
-        ) VALUES (
-          'user', NULL, NULL, $1, $2, $3, $4, $5, $6, $7
-        )
-        RETURNING *
-        `,
-        [
-          auth.userId,
-          input.title,
-          input.content,
-          input.tags,
-          input.source_agent,
-          hash,
-          input.pinned,
-        ],
-      );
+      const inserted =
+        scope === "workspace"
+          ? await client.query(
+              `
+              INSERT INTO memories (
+                scope, workspace_id, project_id, owner_user_id,
+                title, content, tags, source_agent, content_hash, pinned
+              ) VALUES (
+                'workspace', $1, NULL, $2, $3, $4, $5, $6, $7, $8
+              )
+              RETURNING *
+              `,
+              [
+                auth.workspaceId,
+                auth.userId,
+                input.title,
+                input.content,
+                input.tags,
+                input.source_agent,
+                hash,
+                input.pinned,
+              ],
+            )
+          : await client.query(
+              `
+              INSERT INTO memories (
+                scope, workspace_id, project_id, owner_user_id,
+                title, content, tags, source_agent, content_hash, pinned
+              ) VALUES (
+                'user', NULL, NULL, $1, $2, $3, $4, $5, $6, $7
+              )
+              RETURNING *
+              `,
+              [
+                auth.userId,
+                input.title,
+                input.content,
+                input.tags,
+                input.source_agent,
+                hash,
+                input.pinned,
+              ],
+            );
+
       const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
       await storeEmbeddingIfPossible(
         client,
@@ -1025,17 +991,55 @@ export async function savePersonalLesson(
       await meterWrite(client, auth.workspaceId);
       return { memory, deduped: false };
     });
-  } catch (err) {
-    if (isRlsViolation(err)) {
-      throw new EngramError(
-        "rls_violation",
-        "Row-level security rejected personal lesson write",
-        403,
-        err,
-      );
+
+  // RLS enforces allow_user_write for scope=user. App must not soft-block —
+  // when allow_user_lessons_write=false the DB rejects with an RLS error.
+  if (scope === "user") {
+    try {
+      return await run();
+    } catch (err) {
+      if (isRlsViolation(err)) {
+        throw new EngramError(
+          "rls_violation",
+          "Row-level security rejected personal lesson write",
+          403,
+          err,
+        );
+      }
+      throw err;
     }
-    throw err;
   }
+
+  return run();
+}
+
+export async function saveLesson(
+  pool: Pool,
+  auth: AuthContext,
+  rawInput: unknown,
+  deps?: MemoryOpsDeps,
+): Promise<{ memory: Memory; deduped: boolean }> {
+  requirePermission(auth, "write");
+  const input: SaveLessonInput = SaveLessonInputSchema.parse(rawInput);
+  return insertLesson(pool, auth, input, deps);
+}
+
+/** @deprecated Prefer saveLesson({ ..., scope: "user" }). Kept for import scripts. */
+export async function savePersonalLesson(
+  pool: Pool,
+  auth: AuthContext,
+  rawInput: unknown,
+  deps?: MemoryOpsDeps,
+): Promise<{ memory: Memory; deduped: boolean }> {
+  requirePermission(auth, "write");
+  const fields: SavePersonalLessonInput =
+    SavePersonalLessonInputSchema.parse(rawInput);
+  return insertLesson(
+    pool,
+    auth,
+    { ...fields, scope: "user" },
+    deps,
+  );
 }
 
 export async function archiveMemory(

@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   BRIEF_QUOTAS,
+  applyBriefDetail,
+  formatBriefMarkdown,
   isLessonRelevant,
   packBrief,
   packBriefWithQuotas,
   rankCandidates,
   rankLessonCandidates,
   tagOverlapCount,
+  type BriefItem,
+  type BriefResult,
 } from "./brief.js";
 import type { Memory } from "./types.js";
 
@@ -277,5 +281,127 @@ describe("relevance gate + ranking", () => {
   it("counts tag overlap", () => {
     expect(tagOverlapCount(["a", "b", "c"], ["b", "c", "d"])).toBe(2);
     expect(tagOverlapCount([], ["a"])).toBe(0);
+  });
+});
+
+describe("applyBriefDetail + formatBriefMarkdown", () => {
+  function sampleBrief(): BriefResult {
+    const items: BriefItem[] = [
+      {
+        id: "11111111-1111-1111-1111-111111111111",
+        scope: "project",
+        title: "Status",
+        content: "Full status body with plenty of detail about the project.",
+        tags: ["core"],
+        logical_key: "status/current",
+        tokens: 20,
+        trimmed: false,
+      },
+      {
+        id: "22222222-2222-2222-2222-222222222222",
+        scope: "project",
+        title: "Handoff",
+        content: "Session handoff notes for the next agent.",
+        tags: ["engram"],
+        logical_key: "handoff/latest",
+        tokens: 15,
+        trimmed: false,
+      },
+      {
+        id: "33333333-3333-3333-3333-333333333333",
+        scope: "project",
+        title: "Decisions",
+        content:
+          "Long decisions log that should be indexed in compact mode. ".repeat(8),
+        tags: ["decisions"],
+        logical_key: "decisions/log",
+        tokens: 120,
+        trimmed: false,
+      },
+      {
+        id: "44444444-4444-4444-4444-444444444444",
+        scope: "workspace",
+        title: "Workspace lesson",
+        content:
+          "Never mix embedding models in vector ranking. Keep model ids aligned. ".repeat(
+            6,
+          ),
+        tags: ["embeddings", "invariants"],
+        logical_key: null,
+        tokens: 90,
+        trimmed: false,
+      },
+      {
+        id: "55555555-5555-5555-5555-555555555555",
+        scope: "user",
+        title: "Personal pref",
+        content:
+          "Prefer concise diffs over large rewrites when touching shared modules. ".repeat(
+            5,
+          ),
+        tags: ["style"],
+        logical_key: null,
+        tokens: 70,
+        trimmed: false,
+      },
+    ];
+    return {
+      project: { id: "p", slug: "demo", name: "Demo" },
+      items,
+      tokens_used: items.reduce((s, i) => s + i.tokens, 0),
+      max_tokens: 1800,
+      dropped: 0,
+      omitted_lessons_count: 2,
+    };
+  }
+
+  it("detail=compact keeps full bodies only for status/current + handoff/latest", () => {
+    const compact = applyBriefDetail(sampleBrief(), "compact");
+    const byKey = Object.fromEntries(
+      compact.items.map((i) => [i.logical_key ?? i.scope, i]),
+    );
+
+    expect(byKey["status/current"]?.content).toContain("Full status body");
+    expect(byKey["status/current"]?.indexed).toBeFalsy();
+    expect(byKey["handoff/latest"]?.content).toContain("Session handoff");
+    expect(byKey["handoff/latest"]?.indexed).toBeFalsy();
+
+    expect(byKey["decisions/log"]?.indexed).toBe(true);
+    expect(byKey["decisions/log"]?.content).toMatch(
+      /^- \[33333333-3333-3333-3333-333333333333\] decisions\/log: Decisions/,
+    );
+    expect(byKey.workspace?.indexed).toBe(true);
+    expect(byKey.workspace?.content).toContain("Workspace lesson");
+    expect(byKey.user?.indexed).toBe(true);
+    expect(byKey.user?.content).toContain("Personal pref");
+
+    expect(compact.tokens_used).toBeLessThan(sampleBrief().tokens_used);
+  });
+
+  it("detail=full preserves all bodies", () => {
+    const full = applyBriefDetail(sampleBrief(), "full");
+    expect(full.items.every((i) => !i.indexed)).toBe(true);
+    expect(full.items.find((i) => i.logical_key === "decisions/log")?.content).toContain(
+      "Long decisions log",
+    );
+  });
+
+  it("formatBriefMarkdown is substantially smaller than pretty JSON", () => {
+    const compact = applyBriefDetail(sampleBrief(), "compact");
+    const markdown = formatBriefMarkdown(compact);
+    const prettyJson = JSON.stringify(compact, null, 2);
+    const compactJson = JSON.stringify(compact);
+
+    expect(markdown.startsWith("# demo — Demo")).toBe(true);
+    expect(markdown).toContain("tokens=");
+    expect(markdown).toContain("### [status/current] Status");
+    expect(markdown).toContain("Full status body");
+    expect(markdown).toContain("### [handoff/latest] Handoff");
+    expect(markdown).toContain(
+      "- [33333333-3333-3333-3333-333333333333] decisions/log:",
+    );
+
+    expect(markdown.length).toBeLessThan(prettyJson.length * 0.7);
+    expect(markdown.length).toBeLessThan(compactJson.length);
   });
 });

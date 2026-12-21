@@ -151,11 +151,10 @@ Or via MCP: `skills/list` / `resources/read` on `skill://shared-memory/SKILL.md`
 
 | Tool | Role |
 | --- | --- |
-| `memory_get_brief` | Token-budgeted brief (65/20/15 quotas, relevance gate, optional `task_hint`) |
+| `memory_get_brief` | Token-budgeted brief (`detail=compact` / `format=markdown` by default; optional `task_hint`) |
 | `memory_search` | Hybrid FTS + optional halfvec RRF across allowed scopes |
 | `memory_upsert_context` | Idempotent project context by key (`handoff/latest` for session handoffs) |
-| `memory_save_lesson` | Workspace lesson (optional `pinned`) |
-| `memory_save_personal_lesson` | User lesson (RLS-enforced write, optional `pinned`) |
+| `memory_save_lesson` | Lesson with `scope=workspace` (default) or `scope=user` (RLS-enforced; optional `pinned`) |
 | `memory_archive` | Archive / supersede |
 | `project_list` | List workspace projects (hides soft-archived unless `include_archived`; allowlist-aware) |
 | `project_upsert` | Create/update project by slug |
