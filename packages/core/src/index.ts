@@ -8,3 +8,5 @@ export * from "./schemas.js";
 export * from "./brief.js";
 export * from "./embeddings.js";
 export * from "./ops.js";
+export * from "./dashboard-schemas.js";
+export * from "./dashboard.js";

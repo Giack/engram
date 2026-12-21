@@ -1,6 +1,8 @@
 # Engram — multi-stage production image (Node 22 Alpine, pruned pnpm deploy).
 # Build MCP (default):  docker build -t engram-mcp .
-# Future apps/web:      docker build --build-arg APP=web -t engram-web .
+# apps/web (Next standalone): prefer `pnpm --filter @engram/web build && next start`
+#   or a Next-oriented Dockerfile; APP=web deploy layout differs from MCP's dist/node.js.
+# Keep APP=mcp as the supported Docker target; web deploys as a second Vercel project.
 ARG APP=mcp
 ARG PNPM_VERSION=10.33.4
 

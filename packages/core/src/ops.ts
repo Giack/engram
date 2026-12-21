@@ -59,7 +59,7 @@ export interface ProjectSummary {
   created_at: Date;
 }
 
-function mapProjectSummary(row: Record<string, unknown>): ProjectSummary {
+export function mapProjectSummary(row: Record<string, unknown>): ProjectSummary {
   return {
     id: String(row.id),
     slug: String(row.slug),
@@ -86,7 +86,7 @@ export interface MemoryOpsDeps {
   embeddings?: EmbeddingProvider | null;
 }
 
-function mapMemory(row: Record<string, unknown>): Memory {
+export function mapMemory(row: Record<string, unknown>): Memory {
   return {
     id: String(row.id),
     scope: row.scope as Memory["scope"],
