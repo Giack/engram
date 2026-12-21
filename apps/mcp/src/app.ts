@@ -1,0 +1,92 @@
+import { Hono } from "hono";
+import type { Pool } from "pg";
+import { handleJsonRpc, getSkillMarkdownFile } from "./mcp.js";
+import { defaultSkillsRoot } from "./skills.js";
+
+export interface CreateAppOptions {
+  pool: Pool;
+  skillsRoot?: string;
+}
+
+export function createApp(opts: CreateAppOptions): Hono {
+  const app = new Hono();
+  const skillsRoot = opts.skillsRoot ?? defaultSkillsRoot();
+
+  app.get("/health", (c) => c.json({ ok: true, service: "engram" }, 200));
+
+  app.get("/skills/shared-memory/SKILL.md", (c) => {
+    const md = getSkillMarkdownFile(skillsRoot);
+    return c.body(md, 200, {
+      "content-type": "text/markdown; charset=utf-8",
+      "cache-control": "no-store",
+    });
+  });
+
+  app.post("/mcp", async (c) => {
+    const authorization = c.req.header("authorization");
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32700, message: "Parse error" },
+        },
+        400,
+      );
+    }
+
+    // Stateless Streamable HTTP: single JSON-RPC object per POST.
+    // Accept application/json responses (no SSE required for Phase 1 tools).
+    if (Array.isArray(body)) {
+      return c.json(
+        {
+          jsonrpc: "2.0",
+          id: null,
+          error: {
+            code: -32600,
+            message: "Batch requests are not supported in stateless mode",
+          },
+        },
+        400,
+      );
+    }
+
+    const result = await handleJsonRpc(
+      body as {
+        jsonrpc: "2.0";
+        id?: string | number | null;
+        method: string;
+        params?: Record<string, unknown>;
+      },
+      authorization,
+      { pool: opts.pool, skillsRoot },
+    );
+
+    if (result.status === 202) {
+      return c.body(null, 202);
+    }
+
+    if (result.status === 401) {
+      return c.json(result.response, 401);
+    }
+
+    return c.json(result.response, result.status as 200 | 400 | 500);
+  });
+
+  // Optional GET on /mcp for Streamable HTTP probe (stateless: no SSE stream).
+  app.get("/mcp", (c) =>
+    c.json(
+      {
+        error: "Method Not Allowed",
+        message:
+          "Engram MCP is stateless Streamable HTTP; use POST /mcp with JSON-RPC",
+      },
+      405,
+    ),
+  );
+
+  return app;
+}

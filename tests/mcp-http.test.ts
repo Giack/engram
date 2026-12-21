@@ -1,0 +1,165 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Pool } from "pg";
+import { createApp } from "../apps/mcp/src/app.js";
+import {
+  createAdminPool,
+  createAppPool,
+  resetAndMigrate,
+  seedFixtures,
+  type SeedResult,
+} from "./helpers/db.js";
+
+async function rpc(
+  app: ReturnType<typeof createApp>,
+  token: string | null,
+  method: string,
+  params?: Record<string, unknown>,
+  id: number | string = 1,
+) {
+  const res = await app.request("/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method,
+      params,
+    }),
+  });
+  const body = await res.json();
+  return { status: res.status, body };
+}
+
+describe("MCP Streamable HTTP e2e", () => {
+  let appPool: Pool;
+  let adminPool: Pool;
+  let seed: SeedResult;
+  let app: ReturnType<typeof createApp>;
+
+  beforeAll(async () => {
+    await resetAndMigrate();
+    adminPool = createAdminPool();
+    appPool = createAppPool();
+    seed = await seedFixtures(adminPool);
+    app = createApp({ pool: appPool, skillsRoot: `${process.cwd()}/skills` });
+  }, 60_000);
+
+  afterAll(async () => {
+    await appPool?.end();
+    await adminPool?.end();
+  });
+
+  it("GET /health returns 200", async () => {
+    const res = await app.request("/health");
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.ok).toBe(true);
+  });
+
+  it("GET /skills/shared-memory/SKILL.md serves markdown", async () => {
+    const res = await app.request("/skills/shared-memory/SKILL.md");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toMatch(/text\/markdown/);
+    const text = await res.text();
+    expect(text).toContain("name: shared-memory");
+    expect(text).toContain("memory_get_brief");
+  });
+
+  it("401 on missing / invalid / revoked tokens", async () => {
+    const missing = await rpc(app, null, "initialize");
+    expect(missing.status).toBe(401);
+
+    const invalid = await rpc(app, "eng_bogus_not_a_real_key", "initialize");
+    expect(invalid.status).toBe(401);
+
+    const revoked = await rpc(
+      app,
+      seed.keys.companyRevoked,
+      "tools/list",
+    );
+    expect(revoked.status).toBe(401);
+  });
+
+  it("initialize advertises tools, resources, SEP-2640 skills", async () => {
+    const { status, body } = await rpc(
+      app,
+      seed.keys.personalReadWrite,
+      "initialize",
+      {
+        protocolVersion: "2026-07-28",
+        capabilities: {},
+        clientInfo: { name: "test", version: "0.0.1" },
+      },
+    );
+    expect(status).toBe(200);
+    expect(body.result.protocolVersion).toBe("2026-07-28");
+    expect(body.result.capabilities.tools).toBeDefined();
+    expect(body.result.capabilities.resources).toBeDefined();
+    expect(
+      body.result.capabilities.extensions["io.modelcontextprotocol/skills"],
+    ).toBeDefined();
+    expect(body.result.instructions).toContain("memory_get_brief");
+  });
+
+  it("tools/list returns all 6 tools with descriptions", async () => {
+    const { status, body } = await rpc(
+      app,
+      seed.keys.personalReadWrite,
+      "tools/list",
+    );
+    expect(status).toBe(200);
+    const names = body.result.tools.map((t: { name: string }) => t.name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "memory_get_brief",
+        "memory_search",
+        "memory_upsert_context",
+        "memory_save_lesson",
+        "memory_save_personal_lesson",
+        "memory_archive",
+      ]),
+    );
+    expect(names).toHaveLength(6);
+    for (const t of body.result.tools) {
+      expect(t.description.length).toBeGreaterThan(20);
+      expect(t.inputSchema.type).toBe("object");
+    }
+  });
+
+  it("tools/call memory_get_brief works", async () => {
+    const { status, body } = await rpc(
+      app,
+      seed.keys.personalReadWrite,
+      "tools/call",
+      {
+        name: "memory_get_brief",
+        arguments: { project_slug: "ws_personal", max_tokens: 600 },
+      },
+    );
+    expect(status).toBe(200);
+    expect(body.result.isError).toBeFalsy();
+    const payload = JSON.parse(body.result.content[0].text);
+    expect(payload.project.slug).toBe("ws_personal");
+    expect(payload.tokens_used).toBeLessThanOrEqual(600);
+  });
+
+  it("skills/list and resources/read for skill://shared-memory/SKILL.md", async () => {
+    const listed = await rpc(app, seed.keys.personalReadWrite, "skills/list");
+    expect(listed.status).toBe(200);
+    expect(listed.body.result.skills).toHaveLength(1);
+    expect(listed.body.result.skills[0].uri).toBe(
+      "skill://shared-memory/SKILL.md",
+    );
+    expect(listed.body.result.skills[0].frontmatter.name).toBe("shared-memory");
+
+    const read = await rpc(app, seed.keys.personalReadWrite, "resources/read", {
+      uri: "skill://shared-memory/SKILL.md",
+    });
+    expect(read.status).toBe(200);
+    expect(read.body.result.contents[0].mimeType).toBe("text/markdown");
+    expect(read.body.result.contents[0].text).toContain("memory_search");
+  });
+});
