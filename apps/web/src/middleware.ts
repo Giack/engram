@@ -5,7 +5,17 @@ const PUBLIC_PREFIXES = [
   "/sign-up",
   "/api/auth",
   "/api/healthz",
+  "/.well-known",
 ];
+
+/** Better Auth signed authorize query must stay on the login URL, not nested in `next`. */
+function hasOauthAuthorizeQuery(url: URL): boolean {
+  return (
+    url.searchParams.has("sig") ||
+    url.searchParams.has("oauth_query") ||
+    url.searchParams.getAll("ba_param").length > 0
+  );
+}
 
 function hasSessionCookie(request: NextRequest): boolean {
   // Cookie-name only check (no Better Auth / jose on the Edge bundle).
@@ -26,7 +36,18 @@ export function middleware(request: NextRequest): NextResponse {
   if (!hasSessionCookie(request)) {
     const url = request.nextUrl.clone();
     url.pathname = "/sign-in";
-    url.searchParams.set("next", pathname);
+
+    if (hasOauthAuthorizeQuery(request.nextUrl)) {
+      // Keep signed OAuth params on /sign-in so oauthProviderClient can resume.
+      return NextResponse.redirect(url);
+    }
+
+    url.search = "";
+    const next =
+      request.nextUrl.search && request.nextUrl.search.length > 1
+        ? `${pathname}${request.nextUrl.search}`
+        : pathname;
+    url.searchParams.set("next", next);
     return NextResponse.redirect(url);
   }
 

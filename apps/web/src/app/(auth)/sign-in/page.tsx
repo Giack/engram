@@ -5,10 +5,20 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { FormEvent, Suspense, useState } from "react";
 import { authClient } from "@/lib/auth-client";
 
+/** Better Auth OAuth signed authorize query (must stay on the page URL). */
+function hasOauthAuthorizeQuery(params: URLSearchParams): boolean {
+  return (
+    params.has("sig") ||
+    params.has("oauth_query") ||
+    params.getAll("ba_param").length > 0
+  );
+}
+
 function SignInForm(): React.ReactElement {
   const router = useRouter();
   const params = useSearchParams();
   const next = params.get("next") || "/dashboard";
+  const oauthFlow = hasOauthAuthorizeQuery(params);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -25,6 +35,12 @@ function SignInForm(): React.ReactElement {
       setError(err.message || "Sign-in failed");
       return;
     }
+    // OAuth AS: oauthProviderClient attaches oauth_query; the server resumes
+    // authorize and the fetch plugin redirects to consent / client.
+    if (oauthFlow) {
+      router.refresh();
+      return;
+    }
     router.push(next);
     router.refresh();
   }
@@ -35,7 +51,11 @@ function SignInForm(): React.ReactElement {
         <div>
           <div className="brand">ENGRAM</div>
           <h1>Sign in</h1>
-          <p className="muted">Access your workspace memory dashboard.</p>
+          <p className="muted">
+            {oauthFlow
+              ? "Sign in to authorize an MCP client."
+              : "Access your workspace memory dashboard."}
+          </p>
         </div>
         <div className="field">
           <label htmlFor="email">Email</label>
@@ -57,7 +77,16 @@ function SignInForm(): React.ReactElement {
           {pending ? "Signing in…" : "Sign in"}
         </button>
         <p className="muted">
-          No account? <Link href="/sign-up">Create one</Link>
+          No account?{" "}
+          <Link
+            href={
+              oauthFlow
+                ? `/sign-up?${params.toString()}`
+                : "/sign-up"
+            }
+          >
+            Create one
+          </Link>
         </p>
       </form>
     </div>

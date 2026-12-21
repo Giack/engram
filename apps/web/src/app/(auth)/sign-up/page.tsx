@@ -1,12 +1,22 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { FormEvent, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { FormEvent, Suspense, useState } from "react";
 import { authClient } from "@/lib/auth-client";
 
-export default function SignUpPage(): React.ReactElement {
+function hasOauthAuthorizeQuery(params: URLSearchParams): boolean {
+  return (
+    params.has("sig") ||
+    params.has("oauth_query") ||
+    params.getAll("ba_param").length > 0
+  );
+}
+
+function SignUpForm(): React.ReactElement {
   const router = useRouter();
+  const params = useSearchParams();
+  const oauthFlow = hasOauthAuthorizeQuery(params);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -28,9 +38,15 @@ export default function SignUpPage(): React.ReactElement {
       setError(err.message || "Sign-up failed");
       return;
     }
+    if (oauthFlow) {
+      router.refresh();
+      return;
+    }
     router.push("/dashboard");
     router.refresh();
   }
+
+  const signInHref = oauthFlow ? `/sign-in?${params.toString()}` : "/sign-in";
 
   return (
     <div className="auth-wrap">
@@ -66,9 +82,17 @@ export default function SignUpPage(): React.ReactElement {
           {pending ? "Creating…" : "Sign up"}
         </button>
         <p className="muted">
-          Already have an account? <Link href="/sign-in">Sign in</Link>
+          Already have an account? <Link href={signInHref}>Sign in</Link>
         </p>
       </form>
     </div>
+  );
+}
+
+export default function SignUpPage(): React.ReactElement {
+  return (
+    <Suspense>
+      <SignUpForm />
+    </Suspense>
   );
 }

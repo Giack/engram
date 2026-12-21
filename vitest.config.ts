@@ -5,6 +5,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@engram/core": resolve(__dirname, "packages/core/src/index.ts"),
+      "@": resolve(__dirname, "apps/web/src"),
     },
   },
   test: {

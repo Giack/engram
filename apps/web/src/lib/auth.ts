@@ -1,5 +1,6 @@
-import { betterAuth } from "better-auth";
+import { betterAuth, APIError } from "better-auth";
 import { jwt, organization } from "better-auth/plugins";
+import { mcp } from "@better-auth/mcp";
 import { provisionEngramTenant } from "@engram/core";
 import { getAuthPool } from "./db";
 
@@ -8,6 +9,25 @@ function baseURL(): string {
     process.env["BETTER_AUTH_URL"]?.trim() ||
     process.env["NEXT_PUBLIC_APP_URL"]?.trim() ||
     "http://localhost:3000"
+  );
+}
+
+/** Canonical MCP resource identifier (JWT `aud` / RFC 8707 `resource`). */
+export function mcpResourceUrl(): string {
+  return (
+    process.env["MCP_RESOURCE_URL"]?.trim() ||
+    "http://localhost:8787/mcp"
+  );
+}
+
+/**
+ * Authorization-server issuer (`iss`). Prefer an origin without `/api/auth`
+ * so RFC 8414 discovery lives at `/.well-known/oauth-authorization-server`.
+ */
+export function oauthIssuer(): string {
+  return (
+    process.env["OAUTH_ISSUER"]?.trim() ||
+    baseURL().replace(/\/$/, "")
   );
 }
 
@@ -92,6 +112,15 @@ function authSecret(): string {
   return "dev-only-better-auth-secret-change-me";
 }
 
+const OAUTH_SCOPES = [
+  "openid",
+  "profile",
+  "email",
+  "offline_access",
+  "read",
+  "write",
+] as const;
+
 export const auth = betterAuth({
   baseURL: baseURL(),
   secret: authSecret(),
@@ -99,12 +128,21 @@ export const auth = betterAuth({
   emailAndPassword: {
     enabled: true,
   },
+  // Session JWTs share the OAuth access-token signing key; clients must use
+  // /oauth2/token instead of the JWT plugin's /token route.
+  disabledPaths: ["/token"],
   plugins: [
     organization({
       allowUserToCreateOrganization: true,
     }),
     jwt({
+      disableSettingJwtHeader: true,
       jwt: {
+        // Origin issuer so AS metadata is at /.well-known/oauth-authorization-server.
+        issuer: oauthIssuer(),
+        // Keep session-JWT aud off the MCP resource so stray session tokens
+        // cannot satisfy packages/core oauth audience checks.
+        audience: oauthIssuer(),
         definePayload: async ({ user, session }) => {
           const orgId =
             (session as { activeOrganizationId?: string | null })
@@ -117,6 +155,40 @@ export const auth = betterAuth({
           };
         },
       },
+    }),
+    mcp({
+      loginPage: "/sign-in",
+      consentPage: "/consent",
+      resource: mcpResourceUrl(),
+      scopes: [...OAUTH_SCOPES],
+      allowDynamicClientRegistration: true,
+      allowUnauthenticatedClientRegistration: true,
+      clientRegistrationDefaultApplicationType: "infer",
+      clientRegistrationDefaultScopes: ["openid", "offline_access", "read", "write"],
+      // Consent (and JWT org_id) is keyed to the active Better Auth organization.
+      postLogin: {
+        page: "/sign-in",
+        shouldRedirect: () => false,
+        consentReferenceId: ({ session }) => {
+          const orgId = (
+            session as { activeOrganizationId?: string | null }
+          ).activeOrganizationId;
+          if (!orgId) {
+            throw new APIError("BAD_REQUEST", {
+              error: "invalid_request",
+              error_description:
+                "Active organization is required before authorizing MCP clients",
+            });
+          }
+          return orgId;
+        },
+      },
+      customAccessTokenClaims: ({ referenceId }) => {
+        if (!referenceId) return {};
+        return { org_id: referenceId };
+      },
+      // Serverless-friendly: seed MCP resource once per process, not per request.
+      resourceSeedScope: "process",
     }),
   ],
   databaseHooks: {
