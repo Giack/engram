@@ -92,31 +92,31 @@ export const TOOL_DEFINITIONS: ToolDef[] = [
   {
     name: "memory_get_brief",
     description:
-      "Load a token-budgeted project brief (project context first, then workspace lessons, then personal lessons). Pass project_slug or repo_url. Strictly enforces max_tokens (300–4000, default 1800).",
+      "Load a token-budgeted project brief (project context first, then relevant workspace/user lessons). Pass project_slug or repo_url. Optional task_hint for lesson relevance. Returns omitted_lessons_count when lessons were gated or quota-trimmed — then call memory_search. Strictly enforces max_tokens (300–4000, default 1800) with 65%/20%/15% scope quotas.",
     inputSchema: zodToJsonSchema(GetBriefInputSchema),
   },
   {
     name: "memory_search",
     description:
-      "Full-text search across project/workspace/user memories within the authenticated tenant (and personal lessons when permitted). Optional project_slug, scopes, tags, limit.",
+      "Hybrid search (tsvector + optional halfvec RRF) across project/workspace/user memories within the authenticated tenant. Optional project_slug, scopes, tags, limit.",
     inputSchema: zodToJsonSchema(SearchInputSchema),
   },
   {
     name: "memory_upsert_context",
     description:
-      "Idempotent upsert of project context by logical key. Identical content is a no-op; changes create a revision. Requires write permission.",
+      "Idempotent upsert of project context by logical key (use handoff/latest for session handoffs). Identical content is a no-op; changes create a revision. Requires write permission.",
     inputSchema: zodToJsonSchema(UpsertContextInputSchema),
   },
   {
     name: "memory_save_lesson",
     description:
-      "Save a workspace-scoped lesson (tags required, min 1). Deduplicated by content hash.",
+      "Save a workspace-scoped lesson (tags required, min 1). Optional pinned=true keeps it always eligible for briefs. Deduplicated by content hash.",
     inputSchema: zodToJsonSchema(SaveLessonInputSchema),
   },
   {
     name: "memory_save_personal_lesson",
     description:
-      "Save a user-scoped personal lesson (tags required, min 1). Enforced by DB RLS — rejected when the API key lacks allow_user_lessons_write.",
+      "Save a user-scoped personal lesson (tags required, min 1). Optional pinned=true. Enforced by DB RLS — rejected when the API key lacks allow_user_lessons_write.",
     inputSchema: zodToJsonSchema(SavePersonalLessonInputSchema),
   },
   {
@@ -127,4 +127,4 @@ export const TOOL_DEFINITIONS: ToolDef[] = [
   },
 ];
 
-export const SERVER_INSTRUCTIONS = `Engram shared memory MCP. Prefer memory_get_brief at task start for the active project. Use memory_search for targeted lookup. Persist durable project state with memory_upsert_context. Save team knowledge with memory_save_lesson; personal preferences with memory_save_personal_lesson (requires personal-write key). Download skill://shared-memory/SKILL.md for full workflow guidance.`;
+export const SERVER_INSTRUCTIONS = `Engram shared memory MCP. Prefer memory_get_brief at task start (pass task_hint when useful). When omitted_lessons_count > 0, call memory_search. Persist durable project state and session handoffs with memory_upsert_context (handoff/latest). Save team knowledge with memory_save_lesson; personal preferences with memory_save_personal_lesson (requires personal-write key). Download skill://shared-memory/SKILL.md for full workflow guidance.`;

@@ -4,6 +4,8 @@ import {
   authenticateBearer,
   memoryOps,
   type AuthContext,
+  type EmbeddingProvider,
+  type MemoryOpsDeps,
 } from "@engram/core";
 import { SERVER_INSTRUCTIONS, TOOL_DEFINITIONS } from "./tools.js";
 import {
@@ -100,18 +102,21 @@ async function callTool(
   auth: AuthContext,
   name: string,
   args: unknown,
+  deps: MemoryOpsDeps,
 ): Promise<unknown> {
   switch (name) {
     case "memory_get_brief":
-      return toolText(await memoryOps.getBrief(pool, auth, args));
+      return toolText(await memoryOps.getBrief(pool, auth, args, deps));
     case "memory_search":
-      return toolText(await memoryOps.search(pool, auth, args));
+      return toolText(await memoryOps.search(pool, auth, args, deps));
     case "memory_upsert_context":
-      return toolText(await memoryOps.upsertContext(pool, auth, args));
+      return toolText(await memoryOps.upsertContext(pool, auth, args, deps));
     case "memory_save_lesson":
-      return toolText(await memoryOps.saveLesson(pool, auth, args));
+      return toolText(await memoryOps.saveLesson(pool, auth, args, deps));
     case "memory_save_personal_lesson":
-      return toolText(await memoryOps.savePersonalLesson(pool, auth, args));
+      return toolText(
+        await memoryOps.savePersonalLesson(pool, auth, args, deps),
+      );
     case "memory_archive":
       return toolText(await memoryOps.archive(pool, auth, args));
     default:
@@ -122,6 +127,7 @@ async function callTool(
 export interface McpHandlerOptions {
   pool: Pool;
   skillsRoot?: string;
+  embeddings?: EmbeddingProvider | null;
 }
 
 export async function handleJsonRpc(
@@ -200,7 +206,8 @@ export async function handleJsonRpc(
         const name = String(params["name"] ?? "");
         const args = params["arguments"] ?? {};
         try {
-          const result = await callTool(opts.pool, auth, name, args);
+          const deps: MemoryOpsDeps = { embeddings: opts.embeddings ?? null };
+          const result = await callTool(opts.pool, auth, name, args, deps);
           return { status: 200, response: ok(id, result) };
         } catch (err) {
           return { status: 200, response: ok(id, toolError(err)) };

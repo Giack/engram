@@ -116,11 +116,12 @@ describe("Engram Phase 1 integration gates (real Postgres + RLS)", () => {
       expect((err as EngramError).code).toBe("rls_violation");
     }
 
-    // With overlay enabled, brief may include user lessons for company user
+    // With overlay enabled + matching tags, brief may include user lessons
     const withOverlay = await memoryOps.getBrief(appPool, companyAuth, {
       project_slug: "acme-app",
       include_personal_lessons: true,
       max_tokens: 1200,
+      tags: ["style"],
     });
     expect(
       withOverlay.items.filter((i) => i.scope === "user").length,
@@ -260,18 +261,20 @@ describe("Engram Phase 1 integration gates (real Postgres + RLS)", () => {
       `Bearer ${seed.keys.personalReadWrite}`,
     );
 
-    // Add bulky workspace + user lessons
+    // Add bulky workspace + user lessons (pinned so relevance gate admits them)
     await memoryOps.saveLesson(appPool, auth, {
       title: "Big workspace lesson",
       content: "W".repeat(4000),
       tags: ["bulk"],
       source_agent: "gate5",
+      pinned: true,
     });
     await memoryOps.savePersonalLesson(appPool, auth, {
       title: "Big personal lesson",
       content: "U".repeat(4000),
       tags: ["bulk"],
       source_agent: "gate5",
+      pinned: true,
     });
     await memoryOps.upsertContext(appPool, auth, {
       project_slug: "ws_personal",
@@ -293,7 +296,10 @@ describe("Engram Phase 1 integration gates (real Postgres + RLS)", () => {
     expect(brief.max_tokens).toBe(maxTokens);
     // Project context should win over lower-priority lessons
     expect(brief.items[0]?.scope).toBe("project");
-    expect(brief.dropped).toBeGreaterThan(0);
+    expect(
+      brief.dropped + brief.omitted_lessons_count,
+    ).toBeGreaterThan(0);
+    expect(typeof brief.omitted_lessons_count).toBe("number");
 
     const json = JSON.stringify(brief);
     const parsed = JSON.parse(json);

@@ -77,6 +77,8 @@ export interface Memory {
   superseded_by: string | null;
   source_agent: string;
   content_hash: string;
+  pinned: boolean;
+  last_hit_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }

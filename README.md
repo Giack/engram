@@ -125,11 +125,11 @@ Or via MCP: `skills/list` / `resources/read` on `skill://shared-memory/SKILL.md`
 
 | Tool | Role |
 | --- | --- |
-| `memory_get_brief` | Token-budgeted project brief |
-| `memory_search` | FTS across allowed scopes |
-| `memory_upsert_context` | Idempotent project context by key |
-| `memory_save_lesson` | Workspace lesson |
-| `memory_save_personal_lesson` | User lesson (RLS-enforced write) |
+| `memory_get_brief` | Token-budgeted brief (65/20/15 quotas, relevance gate, optional `task_hint`) |
+| `memory_search` | Hybrid FTS + optional halfvec RRF across allowed scopes |
+| `memory_upsert_context` | Idempotent project context by key (`handoff/latest` for session handoffs) |
+| `memory_save_lesson` | Workspace lesson (optional `pinned`) |
+| `memory_save_personal_lesson` | User lesson (RLS-enforced write, optional `pinned`) |
 | `memory_archive` | Archive / supersede |
 
 ## Import Giack/context (Phase 2)
@@ -176,4 +176,6 @@ Plus MCP HTTP e2e: `initialize`, `tools/list`, `tools/call`, `skills/list`, `res
 - Tenant GUCs are set with `set_config(..., true)` inside `BEGIN`/`COMMIT` so transaction pooling (Supavisor / PgBouncer) cannot leak `app.workspace_id`.
 - API keys are stored as SHA-256 hashes only; raw secrets are never logged.
 - Personal lesson writes are intentionally allowed to hit the database so RLS is the enforcement point when `allow_user_lessons_write = false`.
-- Vector / embeddings are schema-compatible (`embeddings_mode`, optional `vector` extension) but not required for Phase 1 FTS.
+- Phase 2.5 briefs use a relevance gate (pinned / tag overlap / `task_hint`) and per-scope token quotas; `omitted_lessons_count` signals when to call `memory_search`.
+- Phase 3 embeddings are optional: when `embeddings_mode !== 'none'` and `ENGRAM_EMBEDDING_API_KEY` / `OPENAI_API_KEY` is set, writes store `halfvec(1536)` and search/briefs use hybrid RRF; otherwise FTS-only with zero embedding egress.
+- Migration `20260322000000_engram_phase25_3.sql` adds `pinned` / `last_hit_at` always, and `embedding halfvec(1536)` + HNSW only when `halfvec` is available (pgvector ≥ 0.7).
