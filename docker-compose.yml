@@ -1,0 +1,72 @@
+# Self-hosted Engram MCP + Postgres (pgvector).
+# Quickstart: docker compose up --build
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: engram_admin
+      POSTGRES_PASSWORD: engram_admin_dev
+      POSTGRES_DB: engram
+    ports:
+      - "5432:5432"
+    volumes:
+      - engram_pgdata:/var/lib/postgresql/data
+      - ./db/docker/init-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U engram_admin -d engram"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        APP: mcp
+    environment:
+      DATABASE_URL: postgres://engram_admin:engram_admin_dev@db:5432/engram
+    entrypoint: ["node", "/app/migrate-dist/migrate.js"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  engram-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        APP: mcp
+    environment:
+      DATABASE_URL: postgres://engram_admin:engram_admin_dev@db:5432/engram
+      DATABASE_APP_URL: postgres://engram_app:engram_app_dev@db:5432/engram
+      PORT: "8787"
+      HOST: "0.0.0.0"
+      # migrate service already applied schema
+      SKIP_MIGRATE: "1"
+      # embeddings_mode=none needs no embedding env.
+      # Local Ollama/TEI example:
+      # EMBEDDING_BASE_URL: http://host.docker.internal:11434/v1
+      # EMBEDDING_MODEL: nomic-embed-text
+    ports:
+      - "8787:8787"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:8787/healthz | grep -q '\"ok\":true'",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+volumes:
+  engram_pgdata:
