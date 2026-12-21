@@ -32,6 +32,8 @@ export const GetBriefInputSchema = z
     tags: z.array(TagSchema).optional(),
     include_personal_lessons: z.boolean().default(true),
     max_tokens: z.number().int().min(300).max(4000).default(1800),
+    /** Optional FTS / hybrid relevance hint for workspace + user lessons. */
+    task_hint: z.string().trim().min(1).max(500).optional(),
   })
   .refine((v) => Boolean(v.project_slug || v.repo_url), {
     message: "project_slug or repo_url is required",
@@ -73,6 +75,7 @@ export const SaveLessonInputSchema = z.object({
   content: z.string().min(1).max(4000),
   tags: z.array(TagSchema).min(1),
   source_agent: z.string().min(1),
+  pinned: z.boolean().default(false),
 });
 
 export type SaveLessonInput = z.infer<typeof SaveLessonInputSchema>;

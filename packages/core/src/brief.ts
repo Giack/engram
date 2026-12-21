@@ -18,11 +18,22 @@ export interface BriefResult {
   tokens_used: number;
   max_tokens: number;
   dropped: number;
+  /** Active workspace/user lessons not included (relevance gate or quotas). */
+  omitted_lessons_count: number;
 }
+
+export const BRIEF_QUOTAS = {
+  projectTokenRatio: 0.65,
+  workspaceTokenRatio: 0.2,
+  userTokenRatio: 0.15,
+  workspaceMaxItems: 5,
+  userMaxItems: 3,
+} as const;
 
 interface Candidate {
   memory: Memory;
-  priority: number;
+  /** Higher is better. Used within a scope after relevance filtering. */
+  score: number;
 }
 
 /**
@@ -30,14 +41,13 @@ interface Candidate {
  * 1. project context (by logical_key priority, then recency)
  * 2. workspace lessons
  * 3. user lessons
- *
- * Lower-priority items are dropped/trimmed first when over budget.
  */
 const PROJECT_KEY_PRIORITY: Record<string, number> = {
   "status/current": 100,
   "next-steps": 90,
   "decisions/log": 80,
   links: 70,
+  "handoff/latest": 95,
 };
 
 function projectPriority(m: Memory): number {
@@ -47,24 +57,83 @@ function projectPriority(m: Memory): number {
   return 1000 + keyBoost;
 }
 
+export function tagOverlapCount(lessonTags: string[], relevanceTags: string[]): number {
+  if (lessonTags.length === 0 || relevanceTags.length === 0) return 0;
+  const set = new Set(relevanceTags);
+  let n = 0;
+  for (const t of lessonTags) {
+    if (set.has(t)) n += 1;
+  }
+  return n;
+}
+
+export function isLessonRelevant(opts: {
+  memory: Memory;
+  relevanceTags: string[];
+  taskHintMatchedIds?: Set<string> | null;
+}): boolean {
+  if (opts.memory.pinned) return true;
+  if (tagOverlapCount(opts.memory.tags, opts.relevanceTags) > 0) return true;
+  if (opts.taskHintMatchedIds?.has(opts.memory.id)) return true;
+  return false;
+}
+
+export function rankProjectCandidates(projectMemories: Memory[]): Candidate[] {
+  return projectMemories
+    .map((memory) => ({ memory, score: projectPriority(memory) }))
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return b.memory.updated_at.getTime() - a.memory.updated_at.getTime();
+    });
+}
+
+/**
+ * Rank lessons: pinned DESC, then relevance score DESC, then updated_at DESC.
+ * `relevanceScore` is RRF/ts_rank when task_hint is present, else tag overlap.
+ */
+export function rankLessonCandidates(
+  lessons: Memory[],
+  opts: {
+    relevanceTags: string[];
+    relevanceScores?: Map<string, number>;
+  },
+): Candidate[] {
+  return lessons
+    .map((memory) => {
+      const overlap = tagOverlapCount(memory.tags, opts.relevanceTags);
+      const scored = opts.relevanceScores?.get(memory.id);
+      const score =
+        (memory.pinned ? 1_000_000 : 0) +
+        (scored != null ? scored * 1000 : overlap);
+      return { memory, score };
+    })
+    .sort((a, b) => {
+      if (Boolean(b.memory.pinned) !== Boolean(a.memory.pinned)) {
+        return Number(b.memory.pinned) - Number(a.memory.pinned);
+      }
+      if (b.score !== a.score) return b.score - a.score;
+      return b.memory.updated_at.getTime() - a.memory.updated_at.getTime();
+    });
+}
+
+/** @deprecated Prefer rankProjectCandidates + rankLessonCandidates + packBriefWithQuotas. */
 export function rankCandidates(
   projectMemories: Memory[],
   workspaceLessons: Memory[],
   userLessons: Memory[],
 ): Candidate[] {
   const out: Candidate[] = [];
-  for (const m of projectMemories) {
-    out.push({ memory: m, priority: projectPriority(m) });
+  for (const c of rankProjectCandidates(projectMemories)) {
+    out.push(c);
   }
   for (const m of workspaceLessons) {
-    out.push({ memory: m, priority: 500 });
+    out.push({ memory: m, score: 500 });
   }
   for (const m of userLessons) {
-    out.push({ memory: m, priority: 100 });
+    out.push({ memory: m, score: 100 });
   }
-  // Stable: higher priority first; within same priority, newer first.
   out.sort((a, b) => {
-    if (b.priority !== a.priority) return b.priority - a.priority;
+    if (b.score !== a.score) return b.score - a.score;
     return b.memory.updated_at.getTime() - a.memory.updated_at.getTime();
   });
   return out;
@@ -83,32 +152,34 @@ function toItem(m: Memory, content: string, trimmed: boolean): BriefItem {
   };
 }
 
-/**
- * Pack candidates into a token budget. Always returns valid structured JSON.
- * Drops lower-priority items first; trims content of the last included item
- * if needed to fit.
- */
-export function packBrief(
-  project: { id: string; slug: string; name: string },
+function packIntoBudget(
   candidates: Candidate[],
-  maxTokens: number,
-): BriefResult {
+  tokenBudget: number,
+  maxItems: number,
+): { items: BriefItem[]; used: number; dropped: number } {
   const items: BriefItem[] = [];
   let used = 0;
   let dropped = 0;
 
-  // Process high → low priority; if we can't fit, drop.
   for (const c of candidates) {
+    if (items.length >= maxItems) {
+      dropped += 1;
+      continue;
+    }
+    if (tokenBudget <= 0) {
+      dropped += 1;
+      continue;
+    }
+
     const full = `${c.memory.title}\n${c.memory.content}`;
     const tok = estimateTokens(full);
-    if (used + tok <= maxTokens) {
+    if (used + tok <= tokenBudget) {
       items.push(toItem(c.memory, c.memory.content, false));
       used += tok;
       continue;
     }
 
-    const remaining = maxTokens - used;
-    // Need room for title + some content; if too tight, drop.
+    const remaining = tokenBudget - used;
     const titleTok = estimateTokens(c.memory.title);
     if (remaining <= titleTok + 8) {
       dropped += 1;
@@ -126,7 +197,7 @@ export function packBrief(
         ? `${c.memory.content.slice(0, contentBudgetChars).trimEnd()}…`
         : c.memory.content;
     const item = toItem(c.memory, trimmedContent, true);
-    if (used + item.tokens <= maxTokens) {
+    if (used + item.tokens <= tokenBudget) {
       items.push(item);
       used += item.tokens;
     } else {
@@ -134,12 +205,62 @@ export function packBrief(
     }
   }
 
-  // Final safety: if somehow over (shouldn't happen), drop from end.
-  while (items.length > 0 && used > maxTokens) {
+  while (items.length > 0 && used > tokenBudget) {
     const last = items.pop()!;
     used -= last.tokens;
     dropped += 1;
   }
+
+  return { items, used, dropped };
+}
+
+/**
+ * Pack with Phase 2.5 quotas:
+ * - workspace: max 5 items / 20% tokens
+ * - user: max 3 items / 15% tokens
+ * - project: priority; gets 65% reserved share plus any unused lesson budget
+ */
+export function packBriefWithQuotas(
+  project: { id: string; slug: string; name: string },
+  projectCandidates: Candidate[],
+  workspaceCandidates: Candidate[],
+  userCandidates: Candidate[],
+  maxTokens: number,
+  omittedLessonsCount: number,
+): BriefResult {
+  const wsBudget = Math.floor(maxTokens * BRIEF_QUOTAS.workspaceTokenRatio);
+  const userBudget = Math.floor(maxTokens * BRIEF_QUOTAS.userTokenRatio);
+
+  const wsPacked = packIntoBudget(
+    workspaceCandidates,
+    wsBudget,
+    BRIEF_QUOTAS.workspaceMaxItems,
+  );
+  const userPacked = packIntoBudget(
+    userCandidates,
+    userBudget,
+    BRIEF_QUOTAS.userMaxItems,
+  );
+
+  // Unused lesson budget flows to project rather than being wasted.
+  const projectBudget = Math.max(
+    0,
+    maxTokens - wsPacked.used - userPacked.used,
+  );
+  const projectPacked = packIntoBudget(
+    projectCandidates,
+    projectBudget,
+    Number.POSITIVE_INFINITY,
+  );
+
+  const items = [
+    ...projectPacked.items,
+    ...wsPacked.items,
+    ...userPacked.items,
+  ];
+  const used = projectPacked.used + wsPacked.used + userPacked.used;
+  const dropped =
+    projectPacked.dropped + wsPacked.dropped + userPacked.dropped;
 
   return {
     project,
@@ -147,5 +268,31 @@ export function packBrief(
     tokens_used: used,
     max_tokens: maxTokens,
     dropped,
+    omitted_lessons_count: omittedLessonsCount,
+  };
+}
+
+/**
+ * Legacy packer (no per-scope quotas). Kept for unit-test compatibility.
+ * Prefer packBriefWithQuotas.
+ */
+export function packBrief(
+  project: { id: string; slug: string; name: string },
+  candidates: Candidate[],
+  maxTokens: number,
+  omittedLessonsCount = 0,
+): BriefResult {
+  const packed = packIntoBudget(
+    candidates,
+    maxTokens,
+    Number.POSITIVE_INFINITY,
+  );
+  return {
+    project,
+    items: packed.items,
+    tokens_used: packed.used,
+    max_tokens: maxTokens,
+    dropped: packed.dropped,
+    omitted_lessons_count: omittedLessonsCount,
   };
 }

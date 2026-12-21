@@ -1,6 +1,18 @@
 import type { Pool, PoolClient } from "pg";
 import { assertProjectAllowed, requirePermission } from "./auth.js";
-import { packBrief, rankCandidates, type BriefResult } from "./brief.js";
+import {
+  isLessonRelevant,
+  packBriefWithQuotas,
+  rankLessonCandidates,
+  rankProjectCandidates,
+  tagOverlapCount,
+  type BriefResult,
+} from "./brief.js";
+import {
+  rrfScore,
+  toVectorLiteral,
+  type EmbeddingProvider,
+} from "./embeddings.js";
 import { contentHash, normalizeRepoUrl } from "./hash.js";
 import { meterRead, meterWrite } from "./metering.js";
 import {
@@ -22,9 +34,15 @@ import {
   EngramError,
   isRlsViolation,
   type AuthContext,
+  type EmbeddingsMode,
   type Memory,
   type Project,
 } from "./types.js";
+
+export interface MemoryOpsDeps {
+  /** Injected embedder; null disables vector path even when mode !== none. */
+  embeddings?: EmbeddingProvider | null;
+}
 
 function mapMemory(row: Record<string, unknown>): Memory {
   return {
@@ -41,9 +59,70 @@ function mapMemory(row: Record<string, unknown>): Memory {
     superseded_by: (row.superseded_by as string | null) ?? null,
     source_agent: String(row.source_agent),
     content_hash: String(row.content_hash),
+    pinned: Boolean(row.pinned),
+    last_hit_at: row.last_hit_at
+      ? new Date(row.last_hit_at as string | Date)
+      : null,
     created_at: new Date(row.created_at as string | Date),
     updated_at: new Date(row.updated_at as string | Date),
   };
+}
+
+let embeddingColumnCache: boolean | null = null;
+
+/** Detect halfvec embedding column (cached per process). */
+export async function hasEmbeddingColumn(
+  client: PoolClient,
+): Promise<boolean> {
+  if (embeddingColumnCache !== null) return embeddingColumnCache;
+  const res = await client.query<{ ok: boolean }>(
+    `
+    SELECT (
+      to_regtype('halfvec') IS NOT NULL
+      AND EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'memories'
+          AND column_name = 'embedding'
+      )
+    ) AS ok
+    `,
+  );
+  embeddingColumnCache = Boolean(res.rows[0]?.ok);
+  return embeddingColumnCache;
+}
+
+/** Test helper — reset cached halfvec detection. */
+export function resetEmbeddingColumnCache(): void {
+  embeddingColumnCache = null;
+}
+
+async function getWorkspaceEmbeddingsMode(
+  client: PoolClient,
+  workspaceId: string,
+): Promise<EmbeddingsMode> {
+  const res = await client.query<{ embeddings_mode: EmbeddingsMode }>(
+    `SELECT embeddings_mode FROM workspaces WHERE id = $1 LIMIT 1`,
+    [workspaceId],
+  );
+  return res.rows[0]?.embeddings_mode ?? "none";
+}
+
+async function maybeEmbedText(
+  deps: MemoryOpsDeps | undefined,
+  mode: EmbeddingsMode,
+  text: string,
+): Promise<number[] | null> {
+  if (mode === "none") return null;
+  const provider = deps?.embeddings;
+  if (!provider) return null;
+  try {
+    const [vec] = await provider.embed([text]);
+    return vec ?? null;
+  } catch {
+    return null;
+  }
 }
 
 async function resolveProject(
@@ -122,7 +201,6 @@ async function loadActiveLessons(
   scope: "workspace" | "user",
   workspaceId: string | null,
   ownerUserId: string | null,
-  tags?: string[],
 ): Promise<Memory[]> {
   const params: unknown[] = [];
   const clauses: string[] = [
@@ -136,10 +214,6 @@ async function loadActiveLessons(
     clauses.push(`owner_user_id = $${params.push(ownerUserId)}`);
   }
 
-  if (tags && tags.length > 0) {
-    clauses.push(`tags && $${params.push(tags)}::text[]`);
-  }
-
   const res = await client.query(
     `
     SELECT * FROM memories
@@ -151,10 +225,160 @@ async function loadActiveLessons(
   return res.rows.map((r) => mapMemory(r as Record<string, unknown>));
 }
 
+interface LessonMatchScores {
+  matchedIds: Set<string>;
+  scores: Map<string, number>;
+}
+
+/**
+ * Match lessons against task_hint via FTS, or hybrid RRF when embeddings are live.
+ */
+async function matchLessonsByTaskHint(
+  client: PoolClient,
+  auth: AuthContext,
+  scope: "workspace" | "user",
+  taskHint: string,
+  deps: MemoryOpsDeps | undefined,
+): Promise<LessonMatchScores> {
+  const mode = await getWorkspaceEmbeddingsMode(client, auth.workspaceId);
+  const canEmbed =
+    mode !== "none" &&
+    Boolean(deps?.embeddings) &&
+    (await hasEmbeddingColumn(client));
+
+  let queryVec: number[] | null = null;
+  if (canEmbed) {
+    queryVec = await maybeEmbedText(deps, mode, taskHint);
+  }
+
+  const params: unknown[] = [taskHint, scope];
+  const scopeClause =
+    scope === "workspace"
+      ? `workspace_id = $${params.push(auth.workspaceId)}`
+      : `owner_user_id = $${params.push(auth.userId)}`;
+
+  if (queryVec) {
+    params.push(toVectorLiteral(queryVec));
+    const embParam = params.length;
+    const res = await client.query(
+      `
+      WITH base AS (
+        SELECT id, tsv, embedding
+        FROM memories
+        WHERE status = 'active'
+          AND scope = $2
+          AND ${scopeClause}
+      ),
+      fts AS (
+        SELECT id,
+               row_number() OVER (
+                 ORDER BY ts_rank_cd(tsv, plainto_tsquery('simple', $1)) DESC,
+                          id
+               ) AS rank_fts
+        FROM base
+        WHERE tsv @@ plainto_tsquery('simple', $1)
+      ),
+      vec AS (
+        SELECT id,
+               row_number() OVER (
+                 ORDER BY embedding <=> $${embParam}::halfvec(1536),
+                          id
+               ) AS rank_vec
+        FROM base
+        WHERE embedding IS NOT NULL
+      )
+      SELECT
+        coalesce(fts.id, vec.id) AS id,
+        fts.rank_fts,
+        vec.rank_vec
+      FROM fts
+      FULL OUTER JOIN vec ON vec.id = fts.id
+      `,
+      params,
+    );
+
+    const matchedIds = new Set<string>();
+    const scores = new Map<string, number>();
+    for (const row of res.rows) {
+      const id = String(row.id);
+      matchedIds.add(id);
+      scores.set(
+        id,
+        rrfScore(
+          row.rank_fts != null ? Number(row.rank_fts) : null,
+          row.rank_vec != null ? Number(row.rank_vec) : null,
+        ),
+      );
+    }
+    return { matchedIds, scores };
+  }
+
+  const res = await client.query(
+    `
+    SELECT
+      id,
+      ts_rank_cd(tsv, plainto_tsquery('simple', $1)) AS fts_rank,
+      row_number() OVER (
+        ORDER BY ts_rank_cd(tsv, plainto_tsquery('simple', $1)) DESC,
+                 updated_at DESC
+      ) AS rank_fts
+    FROM memories
+    WHERE status = 'active'
+      AND scope = $2
+      AND ${scopeClause}
+      AND tsv @@ plainto_tsquery('simple', $1)
+    `,
+    params,
+  );
+
+  const matchedIds = new Set<string>();
+  const scores = new Map<string, number>();
+  for (const row of res.rows) {
+    const id = String(row.id);
+    matchedIds.add(id);
+    scores.set(id, rrfScore(Number(row.rank_fts), null));
+  }
+  return { matchedIds, scores };
+}
+
+/**
+ * Update last_hit_at on returned lessons without failing the read.
+ * Workspace lessons require write permission; user lessons require allowUserLessonsWrite.
+ */
+async function touchLastHitAtSafe(
+  client: PoolClient,
+  auth: AuthContext,
+  lessons: Memory[],
+): Promise<void> {
+  const ids: string[] = [];
+  const canWriteWorkspace = auth.permissions.includes("write");
+  for (const m of lessons) {
+    if (m.scope === "workspace" && canWriteWorkspace) {
+      ids.push(m.id);
+    } else if (m.scope === "user" && auth.allowUserLessonsWrite) {
+      ids.push(m.id);
+    }
+  }
+  if (ids.length === 0) return;
+  try {
+    await client.query(
+      `UPDATE memories SET last_hit_at = now() WHERE id = ANY($1::uuid[])`,
+      [ids],
+    );
+  } catch {
+    // Never let last_hit_at tracking fail a brief read.
+  }
+}
+
+function unionTags(a: string[], b: string[]): string[] {
+  return [...new Set([...a, ...b])];
+}
+
 export async function getBrief(
   pool: Pool,
   auth: AuthContext,
   rawInput: unknown,
+  deps?: MemoryOpsDeps,
 ): Promise<BriefResult> {
   requirePermission(auth, "read");
   const input: GetBriefInput = GetBriefInputSchema.parse(rawInput);
@@ -172,7 +396,6 @@ export async function getBrief(
       "workspace",
       auth.workspaceId,
       null,
-      input.tags,
     );
 
     let userLessons: Memory[] = [];
@@ -182,23 +405,86 @@ export async function getBrief(
         "user",
         null,
         auth.userId,
-        input.tags,
       );
     }
 
-    const candidates = rankCandidates(
-      projectMemories,
-      workspaceLessons,
-      userLessons,
+    const relevanceTags = unionTags(project.default_tags, input.tags ?? []);
+
+    let wsHint: LessonMatchScores | null = null;
+    let userHint: LessonMatchScores | null = null;
+    if (input.task_hint) {
+      wsHint = await matchLessonsByTaskHint(
+        client,
+        auth,
+        "workspace",
+        input.task_hint,
+        deps,
+      );
+      if (userLessons.length > 0) {
+        userHint = await matchLessonsByTaskHint(
+          client,
+          auth,
+          "user",
+          input.task_hint,
+          deps,
+        );
+      }
+    }
+
+    const relevantWs = workspaceLessons.filter((m) =>
+      isLessonRelevant({
+        memory: m,
+        relevanceTags,
+        taskHintMatchedIds: wsHint?.matchedIds ?? null,
+      }),
     );
-    const brief = packBrief(
-      { id: project.id, slug: project.slug, name: project.name },
-      candidates,
-      input.max_tokens,
+    const relevantUser = userLessons.filter((m) =>
+      isLessonRelevant({
+        memory: m,
+        relevanceTags,
+        taskHintMatchedIds: userHint?.matchedIds ?? null,
+      }),
     );
 
-    await meterRead(client, auth.workspaceId, brief.tokens_used);
-    return brief;
+    const relevanceScores = new Map<string, number>();
+    if (input.task_hint) {
+      for (const [id, score] of wsHint?.scores ?? []) {
+        relevanceScores.set(id, score);
+      }
+      for (const [id, score] of userHint?.scores ?? []) {
+        relevanceScores.set(id, score);
+      }
+    } else {
+      for (const m of [...relevantWs, ...relevantUser]) {
+        relevanceScores.set(m.id, tagOverlapCount(m.tags, relevanceTags));
+      }
+    }
+
+    const brief = packBriefWithQuotas(
+      { id: project.id, slug: project.slug, name: project.name },
+      rankProjectCandidates(projectMemories),
+      rankLessonCandidates(relevantWs, { relevanceTags, relevanceScores }),
+      rankLessonCandidates(relevantUser, { relevanceTags, relevanceScores }),
+      input.max_tokens,
+      0,
+    );
+
+    const includedLessonIds = new Set(
+      brief.items.filter((i) => i.scope !== "project").map((i) => i.id),
+    );
+    const result: BriefResult = {
+      ...brief,
+      omitted_lessons_count:
+        workspaceLessons.length + userLessons.length - includedLessonIds.size,
+    };
+
+    const hitLessons = [...relevantWs, ...relevantUser].filter((m) =>
+      includedLessonIds.has(m.id),
+    );
+    await touchLastHitAtSafe(client, auth, hitLessons);
+
+    await meterRead(client, auth.workspaceId, result.tokens_used);
+    return result;
   });
 }
 
@@ -217,6 +503,7 @@ export async function searchMemories(
   pool: Pool,
   auth: AuthContext,
   rawInput: unknown,
+  deps?: MemoryOpsDeps,
 ): Promise<{ hits: SearchHit[] }> {
   requirePermission(auth, "read");
   const input: SearchInput = SearchInputSchema.parse(rawInput);
@@ -240,64 +527,164 @@ export async function searchMemories(
       return { hits: [] };
     }
 
+    const mode = await getWorkspaceEmbeddingsMode(client, auth.workspaceId);
+    const canEmbed =
+      mode !== "none" &&
+      Boolean(deps?.embeddings) &&
+      (await hasEmbeddingColumn(client));
+
+    let queryVec: number[] | null = null;
+    if (canEmbed) {
+      queryVec = await maybeEmbedText(deps, mode, input.query);
+    }
+
     const params: unknown[] = [input.query, scopes];
-    const clauses: string[] = [
+    const baseFilters: string[] = [
       `status = 'active'`,
       `scope = ANY($2::text[])`,
-      `tsv @@ plainto_tsquery('simple', $1)`,
     ];
 
     if (projectId) {
       params.push(projectId);
-      clauses.push(`(scope <> 'project' OR project_id = $${params.length})`);
+      baseFilters.push(
+        `(scope <> 'project' OR project_id = $${params.length})`,
+      );
     }
 
     if (input.tags && input.tags.length > 0) {
       params.push(input.tags);
-      clauses.push(`tags && $${params.length}::text[]`);
+      baseFilters.push(`tags && $${params.length}::text[]`);
     }
 
-    params.push(input.limit);
+    const whereBase = baseFilters.join(" AND ");
 
-    // FTS ranking; RRF hook exposes fts_rank for future vector fusion.
+    if (queryVec) {
+      params.push(toVectorLiteral(queryVec));
+      const embParam = params.length;
+      params.push(input.limit);
+      const limitParam = params.length;
+
+      const res = await client.query(
+        `
+        WITH base AS (
+          SELECT id, scope, title, content, tags, logical_key, project_id,
+                 tsv, embedding, updated_at
+          FROM memories
+          WHERE ${whereBase}
+        ),
+        fts AS (
+          SELECT id,
+                 row_number() OVER (
+                   ORDER BY ts_rank_cd(tsv, plainto_tsquery('simple', $1)) DESC,
+                            updated_at DESC
+                 ) AS rank_fts
+          FROM base
+          WHERE tsv @@ plainto_tsquery('simple', $1)
+        ),
+        vec AS (
+          SELECT id,
+                 row_number() OVER (
+                   ORDER BY embedding <=> $${embParam}::halfvec(1536),
+                            updated_at DESC
+                 ) AS rank_vec
+          FROM base
+          WHERE embedding IS NOT NULL
+        ),
+        fused AS (
+          SELECT
+            coalesce(fts.id, vec.id) AS id,
+            fts.rank_fts,
+            vec.rank_vec,
+            (CASE WHEN fts.rank_fts IS NULL THEN 0 ELSE 1.0 / (60 + fts.rank_fts) END)
+              + (CASE WHEN vec.rank_vec IS NULL THEN 0 ELSE 1.0 / (60 + vec.rank_vec) END)
+              AS score
+          FROM fts
+          FULL OUTER JOIN vec ON vec.id = fts.id
+        )
+        SELECT
+          m.id, m.scope, m.title, m.content, m.tags, m.logical_key, m.project_id,
+          fused.score
+        FROM fused
+        JOIN memories m ON m.id = fused.id
+        ORDER BY fused.score DESC, m.updated_at DESC
+        LIMIT $${limitParam}
+        `,
+        params,
+      );
+
+      const hits: SearchHit[] = res.rows.map((r) => ({
+        id: String(r.id),
+        scope: r.scope as Memory["scope"],
+        title: String(r.title),
+        content: String(r.content),
+        tags: (r.tags as string[]) ?? [],
+        score: Number(r.score),
+        logical_key: (r.logical_key as string | null) ?? null,
+        project_id: (r.project_id as string | null) ?? null,
+      }));
+
+      await meterRead(client, auth.workspaceId, 0);
+      return { hits };
+    }
+
+    // FTS-only path (embeddings_mode=none, no provider, or no halfvec column).
+    params.push(input.limit);
     const res = await client.query(
       `
       SELECT
         id, scope, title, content, tags, logical_key, project_id,
-        ts_rank_cd(tsv, plainto_tsquery('simple', $1)) AS fts_rank
+        ts_rank_cd(tsv, plainto_tsquery('simple', $1)) AS fts_rank,
+        row_number() OVER (
+          ORDER BY ts_rank_cd(tsv, plainto_tsquery('simple', $1)) DESC,
+                   updated_at DESC
+        ) AS rank_fts
       FROM memories
-      WHERE ${clauses.join(" AND ")}
+      WHERE ${whereBase}
+        AND tsv @@ plainto_tsquery('simple', $1)
       ORDER BY fts_rank DESC, updated_at DESC
       LIMIT $${params.length}
       `,
       params,
     );
 
-    const hits: SearchHit[] = res.rows.map((r, idx) => {
-      const ftsRank = Number(r.fts_rank);
-      const rrf = 1 / (60 + (idx + 1));
-      return {
-        id: String(r.id),
-        scope: r.scope as Memory["scope"],
-        title: String(r.title),
-        content: String(r.content),
-        tags: (r.tags as string[]) ?? [],
-        // vector term reserved for Phase 2: + vectorRrf
-        score: ftsRank + rrf * 0,
-        logical_key: (r.logical_key as string | null) ?? null,
-        project_id: (r.project_id as string | null) ?? null,
-      };
-    });
+    const hits: SearchHit[] = res.rows.map((r) => ({
+      id: String(r.id),
+      scope: r.scope as Memory["scope"],
+      title: String(r.title),
+      content: String(r.content),
+      tags: (r.tags as string[]) ?? [],
+      score: rrfScore(Number(r.rank_fts), null),
+      logical_key: (r.logical_key as string | null) ?? null,
+      project_id: (r.project_id as string | null) ?? null,
+    }));
 
     await meterRead(client, auth.workspaceId, 0);
     return { hits };
   });
 }
 
+async function storeEmbeddingIfPossible(
+  client: PoolClient,
+  memoryId: string,
+  embedding: number[] | null,
+): Promise<void> {
+  if (!embedding) return;
+  if (!(await hasEmbeddingColumn(client))) return;
+  try {
+    await client.query(
+      `UPDATE memories SET embedding = $2::halfvec(1536) WHERE id = $1`,
+      [memoryId, toVectorLiteral(embedding)],
+    );
+  } catch {
+    // Embedding storage must never fail the write.
+  }
+}
+
 export async function upsertContext(
   pool: Pool,
   auth: AuthContext,
   rawInput: unknown,
+  deps?: MemoryOpsDeps,
 ): Promise<{ memory: Memory; created: boolean; revised: boolean }> {
   requirePermission(auth, "write");
   const input: UpsertContextInput = UpsertContextInputSchema.parse(rawInput);
@@ -307,6 +694,12 @@ export async function upsertContext(
     const project = await resolveProject(client, auth, {
       project_slug: input.project_slug,
     });
+    const mode = await getWorkspaceEmbeddingsMode(client, auth.workspaceId);
+    const embedding = await maybeEmbedText(
+      deps,
+      mode,
+      `${input.title}\n${input.content}`,
+    );
 
     const existingRes = await client.query(
       `
@@ -366,12 +759,10 @@ export async function upsertContext(
           hash,
         ],
       );
+      const memory = mapMemory(updated.rows[0] as Record<string, unknown>);
+      await storeEmbeddingIfPossible(client, memory.id, embedding);
       await meterWrite(client, auth.workspaceId);
-      return {
-        memory: mapMemory(updated.rows[0] as Record<string, unknown>),
-        created: false,
-        revised: true,
-      };
+      return { memory, created: false, revised: true };
     }
 
     const inserted = await client.query(
@@ -396,12 +787,10 @@ export async function upsertContext(
         hash,
       ],
     );
+    const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
+    await storeEmbeddingIfPossible(client, memory.id, embedding);
     await meterWrite(client, auth.workspaceId);
-    return {
-      memory: mapMemory(inserted.rows[0] as Record<string, unknown>),
-      created: true,
-      revised: false,
-    };
+    return { memory, created: true, revised: false };
   });
 }
 
@@ -409,6 +798,7 @@ export async function saveLesson(
   pool: Pool,
   auth: AuthContext,
   rawInput: unknown,
+  deps?: MemoryOpsDeps,
 ): Promise<{ memory: Memory; deduped: boolean }> {
   requirePermission(auth, "write");
   const input: SaveLessonInput = SaveLessonInputSchema.parse(rawInput);
@@ -435,13 +825,20 @@ export async function saveLesson(
       };
     }
 
+    const mode = await getWorkspaceEmbeddingsMode(client, auth.workspaceId);
+    const embedding = await maybeEmbedText(
+      deps,
+      mode,
+      `${input.title}\n${input.content}`,
+    );
+
     const inserted = await client.query(
       `
       INSERT INTO memories (
         scope, workspace_id, project_id, owner_user_id,
-        title, content, tags, source_agent, content_hash
+        title, content, tags, source_agent, content_hash, pinned
       ) VALUES (
-        'workspace', $1, NULL, $2, $3, $4, $5, $6, $7
+        'workspace', $1, NULL, $2, $3, $4, $5, $6, $7, $8
       )
       RETURNING *
       `,
@@ -453,13 +850,13 @@ export async function saveLesson(
         input.tags,
         input.source_agent,
         hash,
+        input.pinned,
       ],
     );
+    const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
+    await storeEmbeddingIfPossible(client, memory.id, embedding);
     await meterWrite(client, auth.workspaceId);
-    return {
-      memory: mapMemory(inserted.rows[0] as Record<string, unknown>),
-      deduped: false,
-    };
+    return { memory, deduped: false };
   });
 }
 
@@ -467,6 +864,7 @@ export async function savePersonalLesson(
   pool: Pool,
   auth: AuthContext,
   rawInput: unknown,
+  deps?: MemoryOpsDeps,
 ): Promise<{ memory: Memory; deduped: boolean }> {
   requirePermission(auth, "write");
   const input: SavePersonalLessonInput =
@@ -496,13 +894,20 @@ export async function savePersonalLesson(
         };
       }
 
+      const mode = await getWorkspaceEmbeddingsMode(client, auth.workspaceId);
+      const embedding = await maybeEmbedText(
+        deps,
+        mode,
+        `${input.title}\n${input.content}`,
+      );
+
       const inserted = await client.query(
         `
         INSERT INTO memories (
           scope, workspace_id, project_id, owner_user_id,
-          title, content, tags, source_agent, content_hash
+          title, content, tags, source_agent, content_hash, pinned
         ) VALUES (
-          'user', NULL, NULL, $1, $2, $3, $4, $5, $6
+          'user', NULL, NULL, $1, $2, $3, $4, $5, $6, $7
         )
         RETURNING *
         `,
@@ -513,13 +918,13 @@ export async function savePersonalLesson(
           input.tags,
           input.source_agent,
           hash,
+          input.pinned,
         ],
       );
+      const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
+      await storeEmbeddingIfPossible(client, memory.id, embedding);
       await meterWrite(client, auth.workspaceId);
-      return {
-        memory: mapMemory(inserted.rows[0] as Record<string, unknown>),
-        deduped: false,
-      };
+      return { memory, deduped: false };
     });
   } catch (err) {
     if (isRlsViolation(err)) {

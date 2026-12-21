@@ -1,11 +1,13 @@
 import { Hono } from "hono";
 import type { Pool } from "pg";
+import type { EmbeddingProvider } from "@engram/core";
 import { handleJsonRpc, getSkillMarkdownFile } from "./mcp.js";
 import { defaultSkillsRoot } from "./skills.js";
 
 export interface CreateAppOptions {
   pool: Pool;
   skillsRoot?: string;
+  embeddings?: EmbeddingProvider | null;
 }
 
 export function createApp(opts: CreateAppOptions): Hono {
@@ -62,7 +64,11 @@ export function createApp(opts: CreateAppOptions): Hono {
         params?: Record<string, unknown>;
       },
       authorization,
-      { pool: opts.pool, skillsRoot },
+      {
+        pool: opts.pool,
+        skillsRoot,
+        embeddings: opts.embeddings,
+      },
     );
 
     if (result.status === 202) {
