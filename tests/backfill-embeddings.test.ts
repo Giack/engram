@@ -3,6 +3,7 @@ import {
   clampBatchSize,
   embedWithRetry,
   parseBackfillArgs,
+  resolveBackfillDatabaseUrl,
 } from "../scripts/lib/backfill-embeddings.js";
 import type { EmbeddingProvider } from "@engram/core";
 
@@ -22,6 +23,21 @@ describe("backfill CLI helpers", () => {
   it("clamps batch size to max 128", () => {
     expect(clampBatchSize(999)).toBe(128);
     expect(clampBatchSize(0)).toBe(64);
+  });
+
+  it("prefers DATABASE_URL (admin/BYPASSRLS) over DATABASE_APP_URL", () => {
+    expect(
+      resolveBackfillDatabaseUrl({
+        DATABASE_URL: "postgres://admin/db",
+        DATABASE_APP_URL: "postgres://app/db",
+      }),
+    ).toBe("postgres://admin/db");
+    expect(
+      resolveBackfillDatabaseUrl({
+        DATABASE_APP_URL: "postgres://app/db",
+      }),
+    ).toBe("postgres://app/db");
+    expect(resolveBackfillDatabaseUrl({})).toBeUndefined();
   });
 });
 

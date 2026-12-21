@@ -235,4 +235,117 @@ describe("backfill-embeddings integration (real Postgres)", () => {
       [seed.wsPersonal.id],
     );
   });
+
+  it("backfills active scope=user lessons when no --workspace; skips with --workspace; idempotent", async () => {
+    await adminPool.query(
+      `UPDATE workspaces SET embeddings_mode = 'standard' WHERE id = $1`,
+      [seed.wsPersonal.id],
+    );
+    // company workspace stays embeddings_mode=none — company-only members gated out
+
+    const provider = new FakeEmbeddingProvider("openai/text-embedding-3-small");
+
+    const eligibleUser = await adminPool.query(
+      `
+      INSERT INTO memories (
+        scope, workspace_id, project_id, owner_user_id,
+        title, content, tags, source_agent, content_hash
+      ) VALUES (
+        'user', NULL, NULL, $1,
+        'User lesson needs embed', 'personal preference null emb', '{backfill,user}',
+        'test', $2
+      )
+      RETURNING id
+      `,
+      [
+        seed.userPersonal.id,
+        contentHash(
+          "User lesson needs embed",
+          "personal preference null emb",
+        ),
+      ],
+    );
+
+    const gatedUser = await adminPool.query(
+      `
+      INSERT INTO memories (
+        scope, workspace_id, project_id, owner_user_id,
+        title, content, tags, source_agent, content_hash
+      ) VALUES (
+        'user', NULL, NULL, $1,
+        'Gated user lesson', 'owner only in mode=none workspace', '{backfill,user}',
+        'test', $2
+      )
+      RETURNING id
+      `,
+      [
+        seed.userCompany.id,
+        contentHash(
+          "Gated user lesson",
+          "owner only in mode=none workspace",
+        ),
+      ],
+    );
+
+    const scoped = await runBackfill(adminPool, {
+      provider,
+      workspaceSlug: seed.wsPersonal.slug,
+      batchSize: 16,
+      dryRun: false,
+      log: () => {},
+    });
+    expect(scoped.userLessonsScanned).toBe(0);
+    expect(scoped.userLessonsUpdated).toBe(0);
+
+    const { rows: stillNullAfterWorkspace } = await adminPool.query(
+      `SELECT embedding FROM memories WHERE id = $1`,
+      [eligibleUser.rows[0].id],
+    );
+    expect(stillNullAfterWorkspace[0].embedding).toBeNull();
+
+    const logs: string[] = [];
+    const first = await runBackfill(adminPool, {
+      provider,
+      batchSize: 16,
+      dryRun: false,
+      log: (m) => logs.push(m),
+    });
+
+    expect(first.userLessonsScanned).toBeGreaterThanOrEqual(1);
+    expect(first.userLessonsUpdated).toBeGreaterThanOrEqual(1);
+    expect(first.failed).toBe(0);
+    expect(logs.some((l) => l.startsWith("user-lessons "))).toBe(true);
+
+    const { rows: afterFirst } = await adminPool.query(
+      `
+      SELECT id, embedding IS NOT NULL AS has_emb, embedding_model
+      FROM memories
+      WHERE id = ANY($1::uuid[])
+      `,
+      [[eligibleUser.rows[0].id, gatedUser.rows[0].id]],
+    );
+    const byId = new Map(afterFirst.map((r) => [r.id as string, r]));
+    expect(byId.get(eligibleUser.rows[0].id)?.has_emb).toBe(true);
+    expect(byId.get(eligibleUser.rows[0].id)?.embedding_model).toBe(
+      provider.model,
+    );
+    expect(byId.get(gatedUser.rows[0].id)?.has_emb).toBe(false);
+
+    const callsBefore = provider.calls;
+    const again = await runBackfill(adminPool, {
+      provider,
+      batchSize: 16,
+      dryRun: false,
+      log: () => {},
+    });
+    expect(again.userLessonsScanned).toBe(0);
+    expect(again.userLessonsUpdated).toBe(0);
+    expect(again.updated).toBe(0);
+    expect(provider.calls).toBe(callsBefore);
+
+    await adminPool.query(
+      `UPDATE workspaces SET embeddings_mode = 'none' WHERE id = $1`,
+      [seed.wsPersonal.id],
+    );
+  });
 });
