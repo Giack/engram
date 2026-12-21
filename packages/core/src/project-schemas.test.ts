@@ -69,8 +69,13 @@ describe("ProjectUpsertInputSchema", () => {
 });
 
 describe("ProjectListInputSchema", () => {
-  it("accepts empty object only", () => {
-    expect(ProjectListInputSchema.parse({})).toEqual({});
+  it("defaults include_archived to false and rejects extras", () => {
+    expect(ProjectListInputSchema.parse({})).toEqual({
+      include_archived: false,
+    });
+    expect(ProjectListInputSchema.parse({ include_archived: true })).toEqual({
+      include_archived: true,
+    });
     expect(() => ProjectListInputSchema.parse({ extra: true })).toThrow();
   });
 });

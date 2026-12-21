@@ -22,6 +22,7 @@ import { meterRead, meterWrite } from "./metering.js";
 import {
   ArchiveInputSchema,
   GetBriefInputSchema,
+  ProjectListInputSchema,
   ProjectUpsertInputSchema,
   SaveLessonInputSchema,
   SavePersonalLessonInputSchema,
@@ -29,6 +30,7 @@ import {
   UpsertContextInputSchema,
   type ArchiveInput,
   type GetBriefInput,
+  type ProjectListInput,
   type ProjectUpsertInput,
   type SaveLessonInput,
   type SavePersonalLessonInput,
@@ -52,6 +54,7 @@ export interface ProjectSummary {
   name: string;
   repo_url: string | null;
   default_tags: string[];
+  archived_at: Date | null;
   created_at: Date;
 }
 
@@ -62,6 +65,9 @@ function mapProjectSummary(row: Record<string, unknown>): ProjectSummary {
     name: String(row.name),
     repo_url: (row.repo_url as string | null) ?? null,
     default_tags: (row.default_tags as string[]) ?? [],
+    archived_at: row.archived_at
+      ? new Date(row.archived_at as string | Date)
+      : null,
     created_at: new Date(row.created_at as string | Date),
   };
 }
@@ -199,6 +205,9 @@ async function resolveProject(
     name: String(row.name),
     repo_url: (row.repo_url as string | null) ?? null,
     default_tags: (row.default_tags as string[]) ?? [],
+    archived_at: row.archived_at
+      ? new Date(row.archived_at as string | Date)
+      : null,
     created_at: new Date(row.created_at as string | Date),
   };
 
@@ -1069,8 +1078,10 @@ function projectForbidden(): EngramError {
 export async function projectList(
   pool: Pool,
   auth: AuthContext,
+  rawInput: unknown = {},
 ): Promise<{ projects: ProjectSummary[] }> {
   requirePermission(auth, "read");
+  const input: ProjectListInput = ProjectListInputSchema.parse(rawInput ?? {});
 
   return withTenantTx(pool, auth, async (client) => {
     // Empty allowlist is a hard filter (never "no filter").
@@ -1088,13 +1099,17 @@ export async function projectList(
       params.push(auth.allowedProjectIds);
       allowlistClause = `AND id = ANY($${params.length}::uuid[])`;
     }
+    const archivedClause = input.include_archived
+      ? ""
+      : "AND archived_at IS NULL";
 
     const res = await client.query(
       `
-      SELECT id, slug, name, repo_url, default_tags, created_at
+      SELECT id, slug, name, repo_url, default_tags, archived_at, created_at
       FROM projects
       WHERE workspace_id = $1
         ${allowlistClause}
+        ${archivedClause}
       ORDER BY slug ASC
       `,
       params,
@@ -1163,7 +1178,7 @@ export async function projectUpsert(
               ELSE $6::text[]
             END
           WHERE id = $1
-          RETURNING id, slug, name, repo_url, default_tags, created_at
+          RETURNING id, slug, name, repo_url, default_tags, archived_at, created_at
           `,
           [
             row.id,
@@ -1199,7 +1214,7 @@ export async function projectUpsert(
             ELSE EXCLUDED.default_tags
           END
         RETURNING
-          id, slug, name, repo_url, default_tags, created_at,
+          id, slug, name, repo_url, default_tags, archived_at, created_at,
           (xmax = 0) AS created
         `,
         [

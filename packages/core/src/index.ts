@@ -1,6 +1,7 @@
 export * from "./types.js";
 export * from "./hash.js";
 export * from "./auth.js";
+export * from "./oauth.js";
 export * from "./tenant.js";
 export * from "./metering.js";
 export * from "./schemas.js";

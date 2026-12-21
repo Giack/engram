@@ -1,6 +1,13 @@
 import type { Pool, PoolClient } from "pg";
 import { sha256Hex } from "./hash.js";
 import {
+  looksLikeJwt,
+  oauthOrgIdFromClaims,
+  permissionsFromOauthScope,
+  verifyOauthAccessToken,
+  type OauthConfig,
+} from "./oauth.js";
+import {
   EngramError,
   type AuthContext,
   type Permission,
@@ -19,6 +26,14 @@ interface AuthLookupRow {
   revoked_at: Date | null;
   expires_at: Date | null;
   allow_personal_lessons_overlay: boolean;
+}
+
+interface OauthLookupRow {
+  user_id: string;
+  workspace_id: string;
+  workspace_slug: string;
+  allow_personal_lessons_overlay: boolean;
+  is_member: boolean;
 }
 
 const AUTH_SQL = `
@@ -41,6 +56,30 @@ const AUTH_SQL = `
   LIMIT 1
 `;
 
+const OAUTH_LOOKUP_SQL = `
+  SELECT
+    u.id AS user_id,
+    w.id AS workspace_id,
+    w.slug AS workspace_slug,
+    w.allow_personal_lessons_overlay,
+    EXISTS (
+      SELECT 1
+      FROM workspace_members m
+      WHERE m.workspace_id = w.id
+        AND m.user_id = u.id
+    ) AS is_member
+  FROM users u
+  CROSS JOIN workspaces w
+  WHERE u.external_auth_id = $1
+    AND w.external_org_id = $2
+  LIMIT 1
+`;
+
+export interface AuthenticateBearerOptions {
+  /** When set, JWT bearers are verified via JWKS (dual-auth). */
+  oauth?: OauthConfig | null;
+}
+
 function extractBearer(authorization: string | undefined | null): string {
   if (!authorization) {
     throw new EngramError("unauthorized", "Missing Authorization header", 401);
@@ -52,11 +91,10 @@ function extractBearer(authorization: string | undefined | null): string {
   return match[1].trim();
 }
 
-export async function authenticateBearer(
+async function authenticateApiKey(
   db: Pool | PoolClient,
-  authorization: string | undefined | null,
+  raw: string,
 ): Promise<AuthContext> {
-  const raw = extractBearer(authorization);
   // Never log or persist `raw`.
   const keyHash = sha256Hex(raw);
 
@@ -93,6 +131,91 @@ export async function authenticateBearer(
     allowUserLessonsWrite: row.allow_user_lessons_write,
     keyPrefix: row.key_prefix,
   };
+}
+
+async function authenticateOauthJwt(
+  db: Pool | PoolClient,
+  raw: string,
+  oauth: OauthConfig,
+): Promise<AuthContext> {
+  const payload = await verifyOauthAccessToken(raw, oauth);
+  const sub = payload.sub;
+  if (!sub) {
+    throw new EngramError(
+      "unauthorized",
+      "OAuth token missing subject",
+      401,
+    );
+  }
+  const orgId = oauthOrgIdFromClaims(payload);
+  if (!orgId) {
+    throw new EngramError(
+      "unauthorized",
+      "OAuth token missing organization claim",
+      401,
+    );
+  }
+
+  const permissions = permissionsFromOauthScope(payload.scope);
+  if (permissions.length === 0) {
+    throw new EngramError(
+      "unauthorized",
+      "OAuth token missing read/write scope",
+      401,
+    );
+  }
+
+  const { rows } = await db.query<OauthLookupRow>(OAUTH_LOOKUP_SQL, [
+    sub,
+    orgId,
+  ]);
+  const row = rows[0];
+  if (!row) {
+    throw new EngramError(
+      "unauthorized",
+      "Unknown OAuth subject or organization",
+      401,
+    );
+  }
+  if (!row.is_member) {
+    throw new EngramError(
+      "forbidden",
+      "OAuth user is not a member of this workspace",
+      403,
+    );
+  }
+
+  return {
+    apiKeyId: null,
+    workspaceId: row.workspace_id,
+    workspaceSlug: row.workspace_slug,
+    userId: row.user_id,
+    permissions,
+    allowedProjectIds: null,
+    allowUserLessonsRead:
+      row.allow_personal_lessons_overlay && permissions.includes("read"),
+    // Personal lesson writes stay API-key gated; OAuth defaults to false.
+    allowUserLessonsWrite: false,
+    keyPrefix: "oauth",
+  };
+}
+
+/**
+ * Authenticate `Authorization: Bearer …`.
+ * - Opaque API keys (`sk_…`, `eng_…`, …) → SHA-256 lookup in `api_keys`.
+ * - JWT (when `options.oauth` is set) → JWKS verify + external id mapping.
+ */
+export async function authenticateBearer(
+  db: Pool | PoolClient,
+  authorization: string | undefined | null,
+  options?: AuthenticateBearerOptions,
+): Promise<AuthContext> {
+  const raw = extractBearer(authorization);
+  const oauth = options?.oauth ?? null;
+  if (oauth && looksLikeJwt(raw)) {
+    return authenticateOauthJwt(db, raw, oauth);
+  }
+  return authenticateApiKey(db, raw);
 }
 
 export function requirePermission(auth: AuthContext, perm: Permission): void {

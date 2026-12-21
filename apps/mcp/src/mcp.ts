@@ -6,6 +6,7 @@ import {
   type AuthContext,
   type EmbeddingProvider,
   type MemoryOpsDeps,
+  type OauthConfig,
 } from "@engram/core";
 import { SERVER_INSTRUCTIONS, TOOL_DEFINITIONS } from "./tools.js";
 import {
@@ -120,7 +121,7 @@ async function callTool(
     case "memory_archive":
       return toolText(await memoryOps.archive(pool, auth, args));
     case "project_list":
-      return toolText(await memoryOps.projectList(pool, auth));
+      return toolText(await memoryOps.projectList(pool, auth, args));
     case "project_upsert":
       return toolText(await memoryOps.projectUpsert(pool, auth, args));
     default:
@@ -132,6 +133,8 @@ export interface McpHandlerOptions {
   pool: Pool;
   skillsRoot?: string;
   embeddings?: EmbeddingProvider | null;
+  /** Dual-auth OAuth config (null/undefined = API-key only). */
+  oauth?: OauthConfig | null;
 }
 
 export async function handleJsonRpc(
@@ -149,15 +152,23 @@ export async function handleJsonRpc(
     };
   }
 
-  // All MCP methods require a valid Bearer API key (multi-tenant service).
+  // All MCP methods require a valid Bearer credential (API key and/or OAuth JWT).
   let auth: AuthContext;
   try {
-    auth = await authenticateBearer(opts.pool, authorization);
+    auth = await authenticateBearer(opts.pool, authorization, {
+      oauth: opts.oauth ?? null,
+    });
   } catch (err) {
     if (err instanceof EngramError && err.status === 401) {
       return {
         status: 401,
         response: fail(id, -32001, err.message, { code: err.code }),
+      };
+    }
+    if (err instanceof EngramError && err.status === 403) {
+      return {
+        status: 403,
+        response: fail(id, -32003, err.message, { code: err.code }),
       };
     }
     throw err;

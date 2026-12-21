@@ -23,6 +23,8 @@ export const UuidSchema = z.string().uuid();
 export interface User {
   id: string;
   email: string;
+  /** Better Auth / OIDC subject when linked. */
+  external_auth_id: string | null;
   created_at: Date;
 }
 
@@ -33,6 +35,8 @@ export interface Workspace {
   plan: Plan;
   allow_personal_lessons_overlay: boolean;
   embeddings_mode: EmbeddingsMode;
+  /** Better Auth / OIDC organization id when linked. */
+  external_org_id: string | null;
   created_at: Date;
 }
 
@@ -43,6 +47,8 @@ export interface Project {
   name: string;
   repo_url: string | null;
   default_tags: string[];
+  /** Soft-archive timestamp; null means active. */
+  archived_at: Date | null;
   created_at: Date;
 }
 
@@ -84,7 +90,11 @@ export interface Memory {
 }
 
 export interface AuthContext {
-  apiKeyId: string;
+  /**
+   * API key row id when authenticated via `sk_…` / opaque bearer.
+   * Null for OAuth JWT sessions (no `api_keys` row).
+   */
+  apiKeyId: string | null;
   workspaceId: string;
   workspaceSlug: string;
   userId: string;
@@ -92,6 +102,7 @@ export interface AuthContext {
   allowedProjectIds: string[] | null;
   allowUserLessonsRead: boolean;
   allowUserLessonsWrite: boolean;
+  /** Key prefix for API keys; `"oauth"` for JWT auth. */
   keyPrefix: string;
 }
 

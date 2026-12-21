@@ -1,6 +1,12 @@
 import { Hono } from "hono";
 import type { Pool } from "pg";
-import type { EmbeddingProvider } from "@engram/core";
+import {
+  oauthProtectedResourceMetadata,
+  resolveOauthConfigFromEnv,
+  wwwAuthenticateResourceMetadata,
+  type EmbeddingProvider,
+  type OauthConfig,
+} from "@engram/core";
 import {
   checkPostgresHealth,
   DEFAULT_HEALTHZ_TIMEOUT_MS,
@@ -14,6 +20,18 @@ export interface CreateAppOptions {
   embeddings?: EmbeddingProvider | null;
   /** Override readiness probe timeout (tests). */
   healthzTimeoutMs?: number;
+  /**
+   * OAuth dual-auth config. `undefined` → resolve from env;
+   * `null` → force API-key-only (no metadata / JWT).
+   */
+  oauth?: OauthConfig | null;
+}
+
+function resolveOauth(
+  opts: CreateAppOptions,
+): OauthConfig | null {
+  if (opts.oauth !== undefined) return opts.oauth;
+  return resolveOauthConfigFromEnv();
 }
 
 export function createApp(opts: CreateAppOptions): Hono {
@@ -21,6 +39,7 @@ export function createApp(opts: CreateAppOptions): Hono {
   const skillsRoot = opts.skillsRoot ?? defaultSkillsRoot();
   const healthzTimeoutMs =
     opts.healthzTimeoutMs ?? DEFAULT_HEALTHZ_TIMEOUT_MS;
+  const oauth = resolveOauth(opts);
 
   // Liveness (no DB) — kept for existing clients / Vercel probes.
   app.get("/health", (c) => c.json({ ok: true, service: "engram" }, 200));
@@ -30,6 +49,25 @@ export function createApp(opts: CreateAppOptions): Hono {
     const result = await checkPostgresHealth(opts.pool, healthzTimeoutMs);
     return c.json({ ok: result.ok }, result.status);
   });
+
+  const serveProtectedResourceMetadata = (c: {
+    json: (body: unknown, status?: number) => Response;
+  }) => {
+    if (!oauth) {
+      return c.json({ error: "Not Found" }, 404);
+    }
+    return c.json(oauthProtectedResourceMetadata(oauth), 200);
+  };
+
+  // RFC 9728 OAuth 2.0 Protected Resource Metadata (when OAuth configured).
+  app.get(
+    "/.well-known/oauth-protected-resource",
+    serveProtectedResourceMetadata,
+  );
+  app.get(
+    "/.well-known/oauth-protected-resource/mcp",
+    serveProtectedResourceMetadata,
+  );
 
   app.get("/skills/shared-memory/SKILL.md", (c) => {
     const md = getSkillMarkdownFile(skillsRoot);
@@ -83,6 +121,7 @@ export function createApp(opts: CreateAppOptions): Hono {
         pool: opts.pool,
         skillsRoot,
         embeddings: opts.embeddings,
+        oauth,
       },
     );
 
@@ -91,7 +130,19 @@ export function createApp(opts: CreateAppOptions): Hono {
     }
 
     if (result.status === 401) {
-      return c.json(result.response, 401);
+      const res = c.json(result.response, 401);
+      if (oauth) {
+        const origin = new URL(c.req.url).origin;
+        res.headers.set(
+          "WWW-Authenticate",
+          wwwAuthenticateResourceMetadata(origin),
+        );
+      }
+      return res;
+    }
+
+    if (result.status === 403) {
+      return c.json(result.response, 403);
     }
 
     return c.json(result.response, result.status as 200 | 400 | 500);
