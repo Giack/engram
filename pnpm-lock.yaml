@@ -77,7 +77,7 @@ importers:
         specifier: workspace:*
         version: link:../../packages/core
       better-auth:
-        specifier: ^1.4.21
+        specifier: 1.7.31
         version: 1.7.31(next@15.5.31(@types/node@22.20.8)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@3.2.7(@types/node@22.20.8)(tsx@4.23.16))
       next:
         specifier: ^15.5.4
