@@ -143,6 +143,94 @@ describe("OpenAICompatibleEmbeddingProvider", () => {
   it("keeps OpenAIEmbeddingProvider as a compatible alias", () => {
     expect(OpenAIEmbeddingProvider).toBe(OpenAICompatibleEmbeddingProvider);
   });
+
+  it("resolves getApiKey fresh on each embed call (token rotation)", async () => {
+    const tokens = ["token-v1", "token-v2"];
+    let call = 0;
+    const getApiKey = vi.fn(() => tokens[call++]!);
+
+    const fetchImpl = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          data: [{ index: 0, embedding: Array(3).fill(0.1) }],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const provider = new OpenAICompatibleEmbeddingProvider({
+      dimensions: 3,
+      getApiKey,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    await provider.embed(["first"]);
+    await provider.embed(["second"]);
+
+    expect(getApiKey).toHaveBeenCalledTimes(2);
+    const auth1 = (
+      (fetchImpl.mock.calls[0]![1] as RequestInit).headers as Record<
+        string,
+        string
+      >
+    ).authorization;
+    const auth2 = (
+      (fetchImpl.mock.calls[1]![1] as RequestInit).headers as Record<
+        string,
+        string
+      >
+    ).authorization;
+    expect(auth1).toBe("Bearer token-v1");
+    expect(auth2).toBe("Bearer token-v2");
+  });
+
+  it("throws when getApiKey returns empty", async () => {
+    const provider = new OpenAICompatibleEmbeddingProvider({
+      dimensions: 3,
+      getApiKey: () => "",
+      fetchImpl: vi.fn() as unknown as typeof fetch,
+    });
+
+    await expect(provider.embed(["x"])).rejects.toThrow(
+      /getApiKey returned an empty token/,
+    );
+  });
+
+  it("throws a clear error when getApiKey rejects", async () => {
+    const provider = new OpenAICompatibleEmbeddingProvider({
+      dimensions: 3,
+      getApiKey: async () => {
+        throw new Error("oidc unavailable");
+      },
+      fetchImpl: vi.fn() as unknown as typeof fetch,
+    });
+
+    await expect(provider.embed(["x"])).rejects.toThrow(
+      /embedding getApiKey failed: oidc unavailable/,
+    );
+  });
+
+  it("supports async getApiKey returning a token", async () => {
+    const fetchImpl = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          data: [{ index: 0, embedding: Array(3).fill(0.5) }],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const provider = new OpenAICompatibleEmbeddingProvider({
+      dimensions: 3,
+      getApiKey: async () => "async-oidc",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    await provider.embed(["ok"]);
+    const headers = (fetchImpl.mock.calls[0]![1] as RequestInit)
+      .headers as Record<string, string>;
+    expect(headers.authorization).toBe("Bearer async-oidc");
+  });
 });
 
 describe("embeddingProviderFromEnv", () => {
