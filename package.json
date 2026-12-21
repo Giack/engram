@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@engram/core": "workspace:*",
+    "jose": "^6.3.1",
     "pg": "^8.14.0"
   },
   "devDependencies": {

@@ -141,7 +141,7 @@ export const TOOL_DEFINITIONS: ToolDef[] = [
   {
     name: "project_list",
     description:
-      "List projects in the authenticated workspace (slug ASC). Honors allowed_project_ids when the API key is project-scoped. Requires read permission.",
+      "List projects in the authenticated workspace (slug ASC). Soft-archived projects are hidden unless include_archived=true. Honors allowed_project_ids when the API key is project-scoped. Requires read permission.",
     inputSchema: zodToJsonSchema(ProjectListInputSchema),
   },
   {

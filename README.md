@@ -85,6 +85,11 @@ Embeddings stay off by default (`embeddings_mode=none`). For local Ollama/TEI, s
 | `PG_POOL_MAX` | Optional pool size (default `5` on serverless) |
 | `SKIP_MIGRATE` | Docker entrypoint: `1` skips migrate when compose already ran it |
 | `EMBEDDING_BASE_URL` | Optional OpenAI-compatible embeddings base (Ollama/TEI/Gateway) |
+| `AUTH_MODE` | `api_key` (default) \| `dual` \| `oauth` — enables JWT dual-auth when not `api_key` |
+| `OAUTH_ISSUER` | Better Auth / OIDC issuer (`iss`) required for dual-auth |
+| `OAUTH_JWKS_URL` | JWKS URL for access-token verification |
+| `OAUTH_AUDIENCE` | Expected JWT `aud` (defaults to `MCP_RESOURCE_URL`) |
+| `MCP_RESOURCE_URL` | RFC 9728 resource identifier (and default audience), e.g. `https://host/mcp` |
 
 ## Deploy on Vercel (Node.js Fluid Compute)
 
@@ -152,7 +157,7 @@ Or via MCP: `skills/list` / `resources/read` on `skill://shared-memory/SKILL.md`
 | `memory_save_lesson` | Workspace lesson (optional `pinned`) |
 | `memory_save_personal_lesson` | User lesson (RLS-enforced write, optional `pinned`) |
 | `memory_archive` | Archive / supersede |
-| `project_list` | List workspace projects (allowlist-aware) |
+| `project_list` | List workspace projects (hides soft-archived unless `include_archived`; allowlist-aware) |
 | `project_upsert` | Create/update project by slug |
 
 ## Import Giack/context (Phase 2)
@@ -198,6 +203,7 @@ Plus MCP HTTP e2e: `initialize`, `tools/list`, `tools/call`, `skills/list`, `res
 
 - Tenant GUCs are set with `set_config(..., true)` inside `BEGIN`/`COMMIT` so transaction pooling (Supavisor / PgBouncer) cannot leak `app.workspace_id`.
 - API keys are stored as SHA-256 hashes only; raw secrets are never logged.
+- Dual-auth (optional): opaque Bearer API keys stay unchanged; when `AUTH_MODE` allows oauth and issuer/JWKS are set, JWTs are verified via JWKS and mapped through `users.external_auth_id` + `workspaces.external_org_id` into the same `AuthContext` / `withTenantTx` path. `GET /.well-known/oauth-protected-resource` advertises RFC 9728 metadata (404 when OAuth is off).
 - Personal lesson writes are intentionally allowed to hit the database so RLS is the enforcement point when `allow_user_lessons_write = false`.
 - Phase 2.5 briefs use a relevance gate (pinned / tag overlap / `task_hint`) and per-scope token quotas; `omitted_lessons_count` signals when to call `memory_search`.
 - Phase 3 embeddings are optional: when `embeddings_mode !== 'none'` and `ENGRAM_EMBEDDING_API_KEY` / `OPENAI_API_KEY` is set, writes store `halfvec(1536)` and search/briefs use hybrid RRF; otherwise FTS-only with zero embedding egress.

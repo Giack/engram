@@ -60,7 +60,7 @@ Save a **user**-scoped personal lesson (`tags` min 1).
 Archive or supersede a memory by `memory_id` (optional `superseded_by`).
 
 ### project_list
-Discover existing project slugs in the workspace (ordered by slug). Honors `allowed_project_ids` for project-scoped keys.
+Discover existing project slugs in the workspace (ordered by slug). Soft-archived projects are omitted unless `include_archived: true`. Honors `allowed_project_ids` for project-scoped keys.
 
 ### project_upsert
 Create or update a project by `slug` before calling `memory_upsert_context` on a new project, or to set `repo_url` / `default_tags`.

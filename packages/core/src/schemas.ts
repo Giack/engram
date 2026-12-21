@@ -116,8 +116,12 @@ export const ProjectSlugSchema = z
 
 export type ProjectSlug = z.infer<typeof ProjectSlugSchema>;
 
-/** project_list takes no arguments. */
-export const ProjectListInputSchema = z.object({}).strict();
+/** project_list — active projects by default; opt in to archived. */
+export const ProjectListInputSchema = z
+  .object({
+    include_archived: z.boolean().optional().default(false),
+  })
+  .strict();
 
 export type ProjectListInput = z.infer<typeof ProjectListInputSchema>;
 
