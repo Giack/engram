@@ -13,6 +13,7 @@
     "backfill-embeddings": "tsx scripts/backfill-embeddings.ts",
     "db:backfill-embeddings": "tsx scripts/backfill-embeddings.ts",
     "import-context": "tsx scripts/import-context.ts",
+    "import-memories": "tsx scripts/import-memories.ts",
     "dev:mcp": "pnpm --filter @engram/mcp dev",
     "dev:web": "pnpm --filter @engram/web dev",
     "sync-skills": "tsx scripts/sync-skills.ts",

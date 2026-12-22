@@ -208,6 +208,39 @@ Or via MCP: `skills/list` / `resources/read` on `skill://shared-memory/SKILL.md`
 | `project_list` | List workspace projects (hides soft-archived unless `include_archived`; allowlist-aware) |
 | `project_upsert` | Create/update project by slug |
 
+## Import coding-agent memories
+
+Import existing memories and instructions from Claude Code, Codex, Grok Build, Cursor, or generic Markdown trees via `pnpm import-memories`:
+
+```bash
+# Preview & Zod-validate offline (auto-detects adapter)
+pnpm import-memories -- --source ~/.claude/projects --dry-run
+
+# Import over MCP HTTP (works with Docker self-hosted or managed cloud — no DB creds needed)
+ENGRAM_URL=http://localhost:8787/mcp ENGRAM_API_KEY=sk_... \
+  pnpm import-memories -- --from claude-code --source ~/.claude/projects
+
+# Explicit adapters & options
+pnpm import-memories -- --from codex --source . --project my-app --dry-run
+pnpm import-memories -- --from grok-build --source ./.grok --dry-run
+pnpm import-memories -- --from cursor --source . --project my-app --dry-run
+pnpm import-memories -- --from markdown --source ./docs --project my-app --dry-run
+
+# Skip personal (scope=user) lessons if your API key is workspace-only
+ENGRAM_URL=http://localhost:8787/mcp ENGRAM_API_KEY=sk_... \
+  pnpm import-memories -- --source ~/.codex --skip-user-lessons
+```
+
+| Adapter | Supported inputs |
+| --- | --- |
+| `claude-code` | `~/.claude/projects/*/memory/*.md` (`MEMORY.md` + typed frontmatter `user`/`feedback`/`project`/`reference`), repo `CLAUDE.md`, `.claude/rules/*.md` |
+| `codex` | `AGENTS.md`, `AGENTS.override.md`, nested `**/AGENTS.md`, `~/.codex/` instructions & memories |
+| `grok-build` | `GROK.md`, `.grok/instructions.md`, `.grok/rules/*.md`, `.grok/memories/*.md`, `.grok/memories.json` |
+| `cursor` | `.cursor/rules/*.mdc` (preserves `description`/`globs`/`alwaysApply`), `.cursorrules` |
+| `markdown` | Multi-project Markdown trees (`projects/`, `profile.md`, `inbox.md`) or arbitrary `.md` directories/files |
+
+Transport auto-selects **MCP HTTP** when `ENGRAM_URL` / `--url` is set, otherwise **direct DB** (`DATABASE_APP_URL` / `DATABASE_URL`). Idempotent via logical-key upsert and content-hash lesson dedup; oversized sections automatically split into `part-N` entries.
+
 ## Import Giack/context (Phase 2)
 
 ```bash
