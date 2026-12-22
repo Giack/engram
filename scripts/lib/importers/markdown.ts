@@ -131,11 +131,7 @@ export const markdownAdapter: AgentImporterAdapter = {
       const projectContexts = legacy.projectContexts.map((c) => ({
         ...c,
         project_slug: toProjectSlug(c.project_slug),
-        // Replace legacy personal tags with generic markdown tags
-        tags: toValidTags(
-          c.tags.map((t) => (t === "giack" ? "markdown" : t)),
-          ["imported", "markdown"],
-        ),
+        tags: toValidTags(c.tags, ["imported", "markdown"]),
       }));
       return {
         adapter: "markdown",

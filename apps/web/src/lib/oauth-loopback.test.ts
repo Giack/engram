@@ -6,7 +6,7 @@ import {
   type OauthClientRedirectRecord,
 } from "./oauth-loopback";
 
-const AUTH_BASE = "https://engram-web-eight.vercel.app/api/auth/oauth2/authorize";
+const AUTH_BASE = "https://engram-web.example.com/api/auth/oauth2/authorize";
 
 function authGet(
   redirectUri: string,
@@ -125,7 +125,7 @@ describe("restoreLoopbackRedirectUri", () => {
   it("skips lookup for non-authorize paths, POST, https, IPv6, fragment, and userinfo", async () => {
     const lookup = vi.fn(nativeIpv4Only);
     const cases = [
-      new Request("https://engram-web-eight.vercel.app/api/auth/get-session"),
+      new Request("https://engram-web.example.com/api/auth/get-session"),
       new Request(AUTH_BASE + "?client_id=c&redirect_uri=http://localhost:1234/callback", {
         method: "POST",
       }),

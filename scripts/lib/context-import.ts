@@ -1,5 +1,5 @@
 /**
- * Pure planning + apply helpers for Giack/context → Engram Phase 2 import.
+ * Pure planning + apply helpers for Markdown context tree → Engram import.
  */
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
@@ -326,7 +326,7 @@ export interface DiscoveredProject {
   docs: Array<{ docSlug: string; path: string; md: string }>;
 }
 
-/** Walk a Giack/context tree and discover projects + nested docs. */
+/** Walk a Markdown context tree and discover projects + nested docs. */
 export function discoverContextTree(sourceDir: string): {
   projects: DiscoveredProject[];
   profileMd: string | null;
@@ -411,7 +411,7 @@ function planProjectRootContexts(
         key,
         title,
         content: section.content,
-        tags: ["imported", "giack"],
+        tags: ["imported", "markdown"],
         source_path: project.rootMdPath,
       }),
     );
@@ -435,7 +435,7 @@ function planProjectDocContexts(
           key: prefix,
           title: h1 ?? doc.docSlug,
           content: doc.md.trim(),
-          tags: ["imported", "giack", "docs"],
+          tags: ["imported", "markdown", "docs"],
           source_path: doc.path,
         }),
       );
@@ -461,7 +461,7 @@ function planProjectDocContexts(
           key,
           title,
           content: section.content,
-          tags: ["imported", "giack", "docs"],
+          tags: ["imported", "markdown", "docs"],
           source_path: doc.path,
         }),
       );
@@ -470,7 +470,7 @@ function planProjectDocContexts(
   return out;
 }
 
-/** Build a full import plan from a Giack/context directory. */
+/** Build a full import plan from a Markdown context directory. */
 export function planImport(sourceDir: string): ImportPlan {
   if (!existsSync(sourceDir) || !statSync(sourceDir).isDirectory()) {
     throw new Error(`Source not found or not a directory: ${sourceDir}`);
