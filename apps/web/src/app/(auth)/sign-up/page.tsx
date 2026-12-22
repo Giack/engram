@@ -3,7 +3,22 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { FormEvent, Suspense, useState } from "react";
+import { AlertCircle, Layers, Loader2, ShieldCheck } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 function hasOauthAuthorizeQuery(params: URLSearchParams): boolean {
   return (
@@ -49,42 +64,103 @@ function SignUpForm(): React.ReactElement {
   const signInHref = oauthFlow ? `/sign-in?${params.toString()}` : "/sign-in";
 
   return (
-    <div className="auth-wrap">
-      <form className="auth-card stack" onSubmit={onSubmit}>
-        <div>
-          <div className="brand">ENGRAM</div>
-          <h1>Create account</h1>
-          <p className="muted">
-            Provisions a Better Auth org linked to an Engram workspace.
+    <div className="relative flex min-h-screen flex-col items-center justify-center bg-background p-4">
+      <div className="absolute top-4 right-4">
+        <ThemeToggle />
+      </div>
+
+      <Card className="w-full max-w-sm">
+        <CardHeader className="space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+                <Layers className="size-4" />
+              </div>
+              <span className="text-sm font-semibold tracking-tight">
+                ENGRAM
+              </span>
+            </div>
+            {oauthFlow ? (
+              <Badge variant="secondary" className="gap-1">
+                <ShieldCheck className="size-3" />
+                OAuth 2.1
+              </Badge>
+            ) : null}
+          </div>
+          <div className="space-y-1">
+            <CardTitle className="text-xl">Create account</CardTitle>
+            <CardDescription>
+              Provisions a Better Auth org linked to an Engram workspace.
+            </CardDescription>
+          </div>
+        </CardHeader>
+
+        <form onSubmit={onSubmit}>
+          <CardContent className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="name">Name</Label>
+              <Input
+                id="name"
+                name="name"
+                required
+                autoComplete="name"
+                placeholder="Jane Doe"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="email">Email</Label>
+              <Input
+                id="email"
+                name="email"
+                type="email"
+                required
+                autoComplete="email"
+                placeholder="you@company.com"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="password">Password</Label>
+              <Input
+                id="password"
+                name="password"
+                type="password"
+                required
+                autoComplete="new-password"
+                minLength={8}
+                placeholder="Minimum 8 characters"
+              />
+            </div>
+            {error ? (
+              <Alert variant="destructive">
+                <AlertCircle className="size-4" />
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            ) : null}
+            <Button className="w-full" type="submit" disabled={pending}>
+              {pending ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  Creating…
+                </>
+              ) : (
+                "Sign up"
+              )}
+            </Button>
+          </CardContent>
+        </form>
+
+        <CardFooter className="justify-center border-t pt-4">
+          <p className="text-xs text-muted-foreground">
+            Already have an account?{" "}
+            <Link
+              className="font-medium text-foreground underline-offset-4 hover:underline"
+              href={signInHref}
+            >
+              Sign in
+            </Link>
           </p>
-        </div>
-        <div className="field">
-          <label htmlFor="name">Name</label>
-          <input id="name" name="name" required autoComplete="name" />
-        </div>
-        <div className="field">
-          <label htmlFor="email">Email</label>
-          <input id="email" name="email" type="email" required autoComplete="email" />
-        </div>
-        <div className="field">
-          <label htmlFor="password">Password</label>
-          <input
-            id="password"
-            name="password"
-            type="password"
-            required
-            autoComplete="new-password"
-            minLength={8}
-          />
-        </div>
-        {error ? <p className="error">{error}</p> : null}
-        <button className="btn btn-primary" type="submit" disabled={pending}>
-          {pending ? "Creating…" : "Sign up"}
-        </button>
-        <p className="muted">
-          Already have an account? <Link href={signInHref}>Sign in</Link>
-        </p>
-      </form>
+        </CardFooter>
+      </Card>
     </div>
   );
 }
