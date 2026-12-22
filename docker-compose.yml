@@ -1,19 +1,22 @@
-# Self-hosted Engram MCP + Postgres (pgvector).
-# Quickstart: docker compose up --build
+# Self-hosted full-stack Engram: Postgres (pgvector) + migrate + Web Dashboard/OAuth AS + MCP server.
+# Quickstart:
+#   cp .env.example .env   # set POSTGRES_PASSWORD, ENGRAM_APP_PASSWORD, BETTER_AUTH_SECRET
+#   docker compose up --build
 services:
   db:
     image: pgvector/pgvector:pg17
     environment:
-      POSTGRES_USER: engram_admin
-      POSTGRES_PASSWORD: engram_admin_dev
-      POSTGRES_DB: engram
+      POSTGRES_USER: ${POSTGRES_USER:-engram_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-engram}
+      ENGRAM_APP_PASSWORD: ${ENGRAM_APP_PASSWORD:?Set ENGRAM_APP_PASSWORD in .env}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - engram_pgdata:/var/lib/postgresql/data
-      - ./db/docker/init-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
+      - ./db/docker/init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U engram_admin -d engram"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -23,40 +26,82 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      args:
-        APP: mcp
+      target: mcp
     environment:
-      DATABASE_URL: postgres://engram_admin:engram_admin_dev@db:5432/engram
+      DATABASE_URL: postgres://${POSTGRES_USER:-engram_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-engram}
     entrypoint: ["node", "/app/migrate-dist/migrate.js"]
     depends_on:
       db:
         condition: service_healthy
     restart: "no"
 
-  engram-mcp:
+  engram-web:
     build:
       context: .
       dockerfile: Dockerfile
-      args:
-        APP: mcp
+      target: web
     environment:
-      DATABASE_URL: postgres://engram_admin:engram_admin_dev@db:5432/engram
-      DATABASE_APP_URL: postgres://engram_app:engram_app_dev@db:5432/engram
-      PORT: "8787"
-      HOST: "0.0.0.0"
-      # migrate service already applied schema
-      SKIP_MIGRATE: "1"
-      # embeddings_mode=none needs no embedding env.
-      # Local Ollama/TEI example:
-      # EMBEDDING_BASE_URL: http://host.docker.internal:11434/v1
-      # EMBEDDING_MODEL: nomic-embed-text
+      DATABASE_URL: postgres://${POSTGRES_USER:-engram_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-engram}
+      DATABASE_APP_URL: postgres://engram_app:${ENGRAM_APP_PASSWORD:?Set ENGRAM_APP_PASSWORD in .env}@db:5432/${POSTGRES_DB:-engram}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in .env}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
+      NEXT_PUBLIC_APP_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
+      OAUTH_ISSUER: ${OAUTH_ISSUER:-http://localhost:3000}
+      MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-http://localhost:8787/mcp}
+      ALLOW_SIGNUPS: ${ALLOW_SIGNUPS:-true}
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
     ports:
-      - "8787:8787"
+      - "${WEB_PORT:-3000}:3000"
     depends_on:
       db:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:3000/api/healthz | grep -q '\"ok\":true'",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  engram-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: mcp
+    environment:
+      DATABASE_APP_URL: postgres://engram_app:${ENGRAM_APP_PASSWORD:?Set ENGRAM_APP_PASSWORD in .env}@db:5432/${POSTGRES_DB:-engram}
+      PORT: "8787"
+      HOST: "0.0.0.0"
+      # migrate service already applied schema; MCP runs least-privilege with engram_app only
+      SKIP_MIGRATE: "1"
+      AUTH_MODE: ${AUTH_MODE:-dual}
+      OAUTH_ISSUER: ${OAUTH_ISSUER:-http://localhost:3000}
+      OAUTH_JWKS_URL: ${OAUTH_JWKS_URL:-http://engram-web:3000/api/auth/jwks}
+      MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-http://localhost:8787/mcp}
+      # Optional embeddings (schema uses halfvec(1536)):
+      # Use OpenAI text-embedding-3-small or a 1536-dim Ollama/TEI model (e.g. qwen3-embedding).
+      # Note: nomic-embed-text is 768-dim and is incompatible with halfvec(1536).
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${MCP_PORT:-8787}:8787"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      engram-web:
+        condition: service_healthy
     healthcheck:
       test:
         [

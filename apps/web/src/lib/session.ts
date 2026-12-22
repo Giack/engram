@@ -5,7 +5,7 @@ import {
   provisionEngramTenant,
   type AuthContext,
 } from "@engram/core";
-import { auth } from "./auth";
+import { getAuth, type EngramAuth } from "./auth";
 import { getAppPool, getAuthPool } from "./db";
 
 function slugify(input: string): string {
@@ -18,14 +18,14 @@ function slugify(input: string): string {
 }
 
 type SessionResult = NonNullable<
-  Awaited<ReturnType<typeof auth.api.getSession>>
+  Awaited<ReturnType<EngramAuth["api"]["getSession"]>>
 >;
 
 export async function requireDashboardAuth(): Promise<{
   authContext: AuthContext;
   session: SessionResult;
 }> {
-  const session = await auth.api.getSession({
+  const session = await getAuth().api.getSession({
     headers: await headers(),
   });
   if (!session?.user) {
