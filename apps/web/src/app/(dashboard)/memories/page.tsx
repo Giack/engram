@@ -1,10 +1,81 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import {
+  AlertCircle,
+  Archive,
+  Brain,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  Loader2,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  Search,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { toast } from "sonner";
+import { CopyButton } from "@/components/copy-button";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardFooter } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 
 interface MemoryRow {
   id: string;
-  scope: string;
+  scope: "project" | "workspace" | "user";
   title: string;
   content: string;
   tags: string[];
@@ -16,295 +87,1193 @@ interface MemoryRow {
   updated_at: string;
 }
 
+interface ProjectOption {
+  id: string;
+  slug: string;
+  name: string;
+}
+
+const PAGE_SIZE = 25;
+const ALL_PROJECTS = "__all__";
+
+function parseTags(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(",")
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  );
+}
+
 export default function MemoriesPage(): React.ReactElement {
   const [memories, setMemories] = useState<MemoryRow[]>([]);
+  const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const [queryInput, setQueryInput] = useState("");
   const [query, setQuery] = useState("");
-  const [projectSlug, setProjectSlug] = useState("");
-  const [scope, setScope] = useState("project,workspace,user");
+  const [projectFilter, setProjectFilter] = useState(ALL_PROJECTS);
+  const [scopeFilter, setScopeFilter] = useState("project,workspace,user");
+  const [statusFilter, setStatusFilter] = useState("active");
+  const [tagsInput, setTagsInput] = useState("");
+  const [tagsFilter, setTagsFilter] = useState("");
+  const [offset, setOffset] = useState(0);
+
+  // Detail & edit Sheet state
   const [selected, setSelected] = useState<MemoryRow | null>(null);
+  const [sheetMode, setSheetMode] = useState<"view" | "edit">("view");
+  const [editTitle, setEditTitle] = useState("");
+  const [editContent, setEditContent] = useState("");
+  const [editTags, setEditTags] = useState("");
+  const [editPinned, setEditPinned] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Archive confirm dialog
+  const [archiveTarget, setArchiveTarget] = useState<MemoryRow | null>(null);
+  const [archiving, setArchiving] = useState(false);
+
+  // Create Dialog state
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createTab, setCreateTab] = useState<"lesson" | "context">("lesson");
+  const [creating, setCreating] = useState(false);
+  const [lessonScope, setLessonScope] = useState<"workspace" | "user">(
+    "workspace",
+  );
+  const [lessonTitle, setLessonTitle] = useState("");
+  const [lessonContent, setLessonContent] = useState("");
+  const [lessonTags, setLessonTags] = useState("");
+  const [lessonPinned, setLessonPinned] = useState(false);
+
+  const [ctxProject, setCtxProject] = useState("");
+  const [ctxKey, setCtxKey] = useState("");
+  const [ctxTitle, setCtxTitle] = useState("");
+  const [ctxContent, setCtxContent] = useState("");
+  const [ctxTags, setCtxTags] = useState("");
+
+  // Debounce search and tags
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      setQuery(queryInput.trim());
+      setOffset(0);
+    }, 250);
+    return () => window.clearTimeout(id);
+  }, [queryInput]);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      setTagsFilter(parseTags(tagsInput).join(","));
+      setOffset(0);
+    }, 300);
+    return () => window.clearTimeout(id);
+  }, [tagsInput]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await fetch("/api/projects?include_archived=false");
+        const data = (await res.json()) as { projects?: ProjectOption[] };
+        if (res.ok && data.projects) {
+          setProjects(data.projects);
+          setCtxProject((prev) => prev || data.projects?.[0]?.slug || "");
+        }
+      } catch {
+        // Non-fatal: selector stays empty
+      }
+    })();
+  }, []);
 
   const load = useCallback(async () => {
-    const params = new URLSearchParams();
-    if (query) params.set("query", query);
-    if (projectSlug) params.set("project_slug", projectSlug);
-    if (scope) params.set("scopes", scope);
-    const res = await fetch(`/api/memories?${params.toString()}`);
-    const data = (await res.json()) as {
-      memories?: MemoryRow[];
-      total?: number;
-      error?: { message: string };
-    };
-    if (!res.ok) {
-      setError(data.error?.message ?? "Failed to load memories");
-      return;
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (query) params.set("query", query);
+      if (projectFilter !== ALL_PROJECTS) {
+        params.set("project_slug", projectFilter);
+      }
+      if (scopeFilter) params.set("scopes", scopeFilter);
+      if (statusFilter) params.set("status", statusFilter);
+      if (tagsFilter) params.set("tags", tagsFilter);
+      params.set("limit", String(PAGE_SIZE));
+      params.set("offset", String(offset));
+
+      const res = await fetch(`/api/memories?${params.toString()}`);
+      const data = (await res.json()) as {
+        memories?: MemoryRow[];
+        total?: number;
+        error?: { message: string };
+      };
+      if (!res.ok) {
+        const msg = data.error?.message ?? "Failed to load memories";
+        setError(msg);
+        toast.error(msg);
+        return;
+      }
+      setMemories(data.memories ?? []);
+      setTotal(data.total ?? 0);
+      setError(null);
+    } catch {
+      const msg = "Network error while loading memories";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setLoading(false);
     }
-    setMemories(data.memories ?? []);
-    setTotal(data.total ?? 0);
-    setError(null);
-  }, [query, projectSlug, scope]);
+  }, [query, projectFilter, scopeFilter, statusFilter, tagsFilter, offset]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
+  function openMemory(memory: MemoryRow, mode: "view" | "edit" = "view"): void {
+    setSelected(memory);
+    setSheetMode(mode);
+    setEditTitle(memory.title);
+    setEditContent(memory.content);
+    setEditTags(memory.tags.join(", "));
+    setEditPinned(memory.pinned);
+  }
+
+  function resetFilters(): void {
+    setQueryInput("");
+    setQuery("");
+    setProjectFilter(ALL_PROJECTS);
+    setScopeFilter("project,workspace,user");
+    setStatusFilter("active");
+    setTagsInput("");
+    setTagsFilter("");
+    setOffset(0);
+  }
+
   async function onCreateLesson(e: FormEvent<HTMLFormElement>): Promise<void> {
     e.preventDefault();
-    const fd = new FormData(e.currentTarget);
-    const tags = String(fd.get("tags") ?? "")
-      .split(",")
-      .map((t) => t.trim())
-      .filter(Boolean);
-    const res = await fetch("/api/memories", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        kind: "lesson",
-        scope: String(fd.get("scope") ?? "workspace"),
-        title: String(fd.get("title") ?? ""),
-        content: String(fd.get("content") ?? ""),
-        tags,
-        source_agent: "dashboard",
-        pinned: false,
-      }),
-    });
-    if (!res.ok) {
-      const data = (await res.json()) as { error?: { message: string } };
-      setError(data.error?.message ?? "Create failed");
+    const tags = parseTags(lessonTags);
+    if (tags.length === 0) {
+      toast.error("Provide at least one tag");
       return;
     }
-    e.currentTarget.reset();
-    await load();
+    setCreating(true);
+    try {
+      const res = await fetch("/api/memories", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          kind: "lesson",
+          scope: lessonScope,
+          title: lessonTitle.trim(),
+          content: lessonContent.trim(),
+          tags,
+          source_agent: "dashboard",
+          pinned: lessonPinned,
+        }),
+      });
+      const data = (await res.json()) as { error?: { message: string } };
+      if (!res.ok) {
+        toast.error(data.error?.message ?? "Failed to save lesson");
+        return;
+      }
+      toast.success("Lesson saved");
+      setLessonTitle("");
+      setLessonContent("");
+      setLessonTags("");
+      setLessonPinned(false);
+      setCreateOpen(false);
+      setOffset(0);
+      await load();
+    } catch {
+      toast.error("Network error while saving lesson");
+    } finally {
+      setCreating(false);
+    }
   }
 
   async function onCreateContext(e: FormEvent<HTMLFormElement>): Promise<void> {
     e.preventDefault();
-    const fd = new FormData(e.currentTarget);
-    const tags = String(fd.get("tags") ?? "")
-      .split(",")
-      .map((t) => t.trim())
-      .filter(Boolean);
-    const res = await fetch("/api/memories", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        kind: "context",
-        project_slug: String(fd.get("project_slug") ?? ""),
-        key: String(fd.get("key") ?? ""),
-        title: String(fd.get("title") ?? ""),
-        content: String(fd.get("content") ?? ""),
-        tags,
-        source_agent: "dashboard",
-      }),
-    });
-    if (!res.ok) {
-      const data = (await res.json()) as { error?: { message: string } };
-      setError(data.error?.message ?? "Create failed");
+    if (!ctxProject) {
+      toast.error("Select a project first");
       return;
     }
-    e.currentTarget.reset();
-    await load();
+    setCreating(true);
+    try {
+      const res = await fetch("/api/memories", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          kind: "context",
+          project_slug: ctxProject,
+          key: ctxKey.trim(),
+          title: ctxTitle.trim(),
+          content: ctxContent.trim(),
+          tags: parseTags(ctxTags),
+          source_agent: "dashboard",
+        }),
+      });
+      const data = (await res.json()) as { error?: { message: string } };
+      if (!res.ok) {
+        toast.error(data.error?.message ?? "Failed to upsert context");
+        return;
+      }
+      toast.success("Project context saved");
+      setCtxKey("");
+      setCtxTitle("");
+      setCtxContent("");
+      setCtxTags("");
+      setCreateOpen(false);
+      setOffset(0);
+      await load();
+    } catch {
+      toast.error("Network error while saving context");
+    } finally {
+      setCreating(false);
+    }
   }
 
-  async function togglePin(m: MemoryRow): Promise<void> {
-    const res = await fetch(`/api/memories/${m.id}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ pinned: !m.pinned }),
-    });
-    if (!res.ok) {
-      const data = (await res.json()) as { error?: { message: string } };
-      setError(data.error?.message ?? "Pin failed");
-      return;
+  async function onSaveEdit(e: FormEvent<HTMLFormElement>): Promise<void> {
+    e.preventDefault();
+    if (!selected) return;
+    setSavingEdit(true);
+    try {
+      const tags = parseTags(editTags);
+      const res = await fetch(`/api/memories/${selected.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: editTitle.trim(),
+          content: editContent,
+          tags,
+          pinned: editPinned,
+        }),
+      });
+      const data = (await res.json()) as {
+        memory?: Partial<MemoryRow>;
+        error?: { message: string };
+      };
+      if (!res.ok) {
+        toast.error(data.error?.message ?? "Failed to update memory");
+        return;
+      }
+      toast.success("Memory updated");
+      setSelected((prev) =>
+        prev
+          ? {
+              ...prev,
+              title: editTitle.trim(),
+              content: editContent,
+              tags,
+              pinned: editPinned,
+              updated_at: data.memory?.updated_at
+                ? String(data.memory.updated_at)
+                : new Date().toISOString(),
+            }
+          : null,
+      );
+      setSheetMode("view");
+      await load();
+    } catch {
+      toast.error("Network error while updating memory");
+    } finally {
+      setSavingEdit(false);
     }
-    await load();
   }
 
-  async function archive(m: MemoryRow): Promise<void> {
-    const res = await fetch(`/api/memories/${m.id}`, { method: "DELETE" });
-    if (!res.ok) {
-      const data = (await res.json()) as { error?: { message: string } };
-      setError(data.error?.message ?? "Archive failed");
-      return;
+  async function togglePin(memory: MemoryRow): Promise<void> {
+    try {
+      const res = await fetch(`/api/memories/${memory.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pinned: !memory.pinned }),
+      });
+      if (!res.ok) {
+        const data = (await res.json()) as { error?: { message: string } };
+        toast.error(data.error?.message ?? "Pin update failed");
+        return;
+      }
+      toast.success(memory.pinned ? "Memory unpinned" : "Memory pinned");
+      if (selected?.id === memory.id) {
+        setSelected({ ...selected, pinned: !memory.pinned });
+        setEditPinned(!memory.pinned);
+      }
+      await load();
+    } catch {
+      toast.error("Network error while updating pin state");
     }
-    setSelected(null);
-    await load();
   }
+
+  async function archive(memory: MemoryRow): Promise<void> {
+    setArchiving(true);
+    try {
+      const res = await fetch(`/api/memories/${memory.id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const data = (await res.json()) as { error?: { message: string } };
+        toast.error(data.error?.message ?? "Archive failed");
+        return;
+      }
+      toast.success("Memory archived");
+      setArchiveTarget(null);
+      if (selected?.id === memory.id) setSelected(null);
+      await load();
+    } catch {
+      toast.error("Network error while archiving memory");
+    } finally {
+      setArchiving(false);
+    }
+  }
+
+  const hasFilters =
+    Boolean(queryInput) ||
+    projectFilter !== ALL_PROJECTS ||
+    scopeFilter !== "project,workspace,user" ||
+    statusFilter !== "active" ||
+    Boolean(tagsInput);
+
+  const rangeStart = total === 0 ? 0 : offset + 1;
+  const rangeEnd = Math.min(offset + memories.length, total);
 
   return (
-    <div className="stack">
-      <div>
-        <h1 className="page-title">Memories</h1>
-        <p className="page-sub">
-          Browse project context, workspace lessons, and personal lessons ({total}{" "}
-          matching).
-        </p>
+    <div className="space-y-6">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-semibold tracking-tight">Memories</h1>
+            <Badge variant="secondary" className="tabular-nums">
+              {total}
+            </Badge>
+          </div>
+          <p className="text-sm text-muted-foreground">
+            Browse, search, edit, pin, and archive project context and lessons.
+          </p>
+        </div>
+        <Button onClick={() => setCreateOpen(true)}>
+          <Plus className="size-4" />
+          New memory
+        </Button>
       </div>
 
-      <div className="panel row">
-        <div className="field">
-          <label htmlFor="q">Search</label>
-          <input
-            id="q"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="FTS query"
-          />
-        </div>
-        <div className="field">
-          <label htmlFor="project">Project slug</label>
-          <input
-            id="project"
-            value={projectSlug}
-            onChange={(e) => setProjectSlug(e.target.value)}
-            placeholder="optional"
-          />
-        </div>
-        <div className="field">
-          <label htmlFor="scopes">Scopes</label>
-          <select
-            id="scopes"
-            value={scope}
-            onChange={(e) => setScope(e.target.value)}
-          >
-            <option value="project,workspace,user">all</option>
-            <option value="project">project</option>
-            <option value="workspace">workspace</option>
-            <option value="user">user</option>
-          </select>
-        </div>
-        <button className="btn" type="button" onClick={() => void load()}>
-          Refresh
-        </button>
-      </div>
+      <Card className="py-3">
+        <CardContent className="space-y-3 px-4">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={queryInput}
+                onChange={(e) => setQueryInput(e.target.value)}
+                placeholder="Search memories (FTS)…"
+                className="pr-8 pl-8"
+              />
+              {queryInput ? (
+                <button
+                  type="button"
+                  onClick={() => setQueryInput("")}
+                  aria-label="Clear search"
+                  className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3.5" />
+                </button>
+              ) : null}
+            </div>
 
-      {error ? <p className="error">{error}</p> : null}
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+              <Select
+                value={projectFilter}
+                onValueChange={(v) => {
+                  if (v !== null) {
+                    setProjectFilter(v);
+                    setOffset(0);
+                  }
+                }}
+              >
+                <SelectTrigger className="w-full sm:w-44">
+                  <SelectValue placeholder="All projects" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL_PROJECTS}>All projects</SelectItem>
+                  {projects.map((p) => (
+                    <SelectItem key={p.id} value={p.slug}>
+                      {p.slug}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
 
-      <div className="row" style={{ alignItems: "stretch" }}>
-        <div className="panel" style={{ flex: 2 }}>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Title</th>
-                <th>Scope</th>
-                <th>Key / tags</th>
-                <th>Meta</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {memories.map((m) => (
-                <tr key={m.id}>
-                  <td>
-                    <button
-                      className="btn"
-                      type="button"
-                      style={{ border: "none", background: "transparent", padding: 0 }}
-                      onClick={() => setSelected(m)}
-                    >
-                      {m.pinned ? "📌 " : ""}
-                      {m.title}
-                    </button>
-                  </td>
-                  <td>
-                    <span className="badge">{m.scope}</span>
-                    {m.project_slug ? (
-                      <div className="mono muted">{m.project_slug}</div>
-                    ) : null}
-                  </td>
-                  <td>
-                    <div className="mono">{m.logical_key ?? "—"}</div>
-                    <div className="muted">{m.tags.join(", ") || "—"}</div>
-                  </td>
-                  <td>
-                    {m.has_embedding ? (
-                      <span className="badge badge-ok">embedded</span>
-                    ) : (
-                      <span className="badge">no vector</span>
-                    )}
-                  </td>
-                  <td className="row">
-                    <button className="btn" type="button" onClick={() => void togglePin(m)}>
-                      {m.pinned ? "Unpin" : "Pin"}
-                    </button>
-                    <button
-                      className="btn btn-danger"
-                      type="button"
-                      onClick={() => void archive(m)}
-                    >
-                      Archive
-                    </button>
-                  </td>
-                </tr>
+              <Select
+                value={statusFilter}
+                onValueChange={(v) => {
+                  if (v !== null) {
+                    setStatusFilter(v);
+                    setOffset(0);
+                  }
+                }}
+              >
+                <SelectTrigger className="w-full sm:w-36">
+                  <SelectValue placeholder="Status" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="active">Active</SelectItem>
+                  <SelectItem value="archived">Archived</SelectItem>
+                  <SelectItem value="superseded">Superseded</SelectItem>
+                  <SelectItem value="all">All statuses</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Input
+                value={tagsInput}
+                onChange={(e) => setTagsInput(e.target.value)}
+                placeholder="tags (a,b)"
+                className="col-span-2 w-full font-mono text-xs sm:w-36"
+              />
+
+              <Button
+                variant="outline"
+                size="icon-sm"
+                onClick={() => void load()}
+                disabled={loading}
+                aria-label="Refresh memories"
+              >
+                <RefreshCw
+                  className={loading ? "size-3.5 animate-spin" : "size-3.5"}
+                />
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Tabs
+              value={scopeFilter}
+              onValueChange={(v) => {
+                setScopeFilter(String(v));
+                setOffset(0);
+              }}
+            >
+              <TabsList>
+                <TabsTrigger value="project,workspace,user">All</TabsTrigger>
+                <TabsTrigger value="project">Project</TabsTrigger>
+                <TabsTrigger value="workspace">Workspace</TabsTrigger>
+                <TabsTrigger value="user">User</TabsTrigger>
+              </TabsList>
+            </Tabs>
+
+            {hasFilters ? (
+              <Button variant="ghost" size="sm" onClick={resetFilters}>
+                Reset filters
+              </Button>
+            ) : null}
+          </div>
+        </CardContent>
+      </Card>
+
+      {error ? (
+        <Alert variant="destructive">
+          <AlertCircle className="size-4" />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <Card className="py-0">
+        <CardContent className="p-0">
+          {loading ? (
+            <div className="space-y-3 p-4">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <Skeleton key={i} className="h-11 w-full" />
               ))}
-            </tbody>
-          </table>
-        </div>
+            </div>
+          ) : memories.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-14 text-center">
+              <Brain className="mb-2 size-7 text-muted-foreground" />
+              <p className="text-sm font-medium">No matching memories</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {hasFilters
+                  ? "Adjust your filters or clear search terms."
+                  : "Create a lesson or project context entry to get started."}
+              </p>
+              <Button
+                className="mt-4"
+                size="sm"
+                variant={hasFilters ? "outline" : "default"}
+                onClick={() =>
+                  hasFilters ? resetFilters() : setCreateOpen(true)
+                }
+              >
+                {hasFilters ? "Reset filters" : "New memory"}
+              </Button>
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Title</TableHead>
+                  <TableHead>Scope</TableHead>
+                  <TableHead>Key / tags</TableHead>
+                  <TableHead>Index</TableHead>
+                  <TableHead>Updated</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {memories.map((m) => (
+                  <TableRow
+                    key={m.id}
+                    className="cursor-pointer"
+                    onClick={() => openMemory(m, "view")}
+                  >
+                    <TableCell className="max-w-[280px]">
+                      <div className="flex items-center gap-2">
+                        {m.pinned ? (
+                          <Pin className="size-3.5 shrink-0 text-amber-500" />
+                        ) : null}
+                        <span className="truncate font-medium text-foreground">
+                          {m.title}
+                        </span>
+                      </div>
+                      {m.status !== "active" ? (
+                        <Badge
+                          variant="outline"
+                          className="mt-1 border-amber-500/30 text-[10px] text-amber-600 dark:text-amber-400"
+                        >
+                          {m.status}
+                        </Badge>
+                      ) : null}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-col gap-1">
+                        <Badge variant="secondary" className="w-fit text-[11px]">
+                          {m.scope}
+                        </Badge>
+                        {m.project_slug ? (
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            {m.project_slug}
+                          </span>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                    <TableCell className="max-w-[220px]">
+                      {m.logical_key ? (
+                        <div className="truncate font-mono text-xs text-foreground">
+                          {m.logical_key}
+                        </div>
+                      ) : null}
+                      {m.tags.length > 0 ? (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {m.tags.slice(0, 3).map((tag) => (
+                            <Badge
+                              key={tag}
+                              variant="outline"
+                              className="font-mono text-[10px]"
+                            >
+                              {tag}
+                            </Badge>
+                          ))}
+                          {m.tags.length > 3 ? (
+                            <span className="text-[10px] text-muted-foreground">
+                              +{m.tags.length - 3}
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : !m.logical_key ? (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      ) : null}
+                    </TableCell>
+                    <TableCell>
+                      {m.has_embedding ? (
+                        <Badge
+                          variant="outline"
+                          className="gap-1 border-emerald-500/30 text-[11px] text-emerald-600 dark:text-emerald-400"
+                        >
+                          <Sparkles className="size-2.5" />
+                          embedded
+                        </Badge>
+                      ) : (
+                        <Badge
+                          variant="outline"
+                          className="text-[11px] text-muted-foreground"
+                        >
+                          no vector
+                        </Badge>
+                      )}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+                      {new Date(m.updated_at).toLocaleDateString()}
+                    </TableCell>
+                    <TableCell onClick={(e) => e.stopPropagation()}>
+                      <div className="flex items-center justify-end gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={() => void togglePin(m)}
+                          aria-label={m.pinned ? "Unpin memory" : "Pin memory"}
+                        >
+                          {m.pinned ? (
+                            <PinOff className="size-3.5 text-amber-500" />
+                          ) : (
+                            <Pin className="size-3.5" />
+                          )}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={() => openMemory(m, "edit")}
+                          aria-label="Edit memory"
+                        >
+                          <Pencil className="size-3.5" />
+                        </Button>
+                        {m.status === "active" ? (
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            onClick={() => setArchiveTarget(m)}
+                            aria-label="Archive memory"
+                          >
+                            <Archive className="size-3.5" />
+                          </Button>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
 
-        <div className="stack" style={{ flex: 1, minWidth: 280 }}>
+        {total > 0 ? (
+          <CardFooter className="flex items-center justify-between py-3">
+            <span className="text-xs text-muted-foreground tabular-nums">
+              Showing {rangeStart}–{rangeEnd} of {total}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={offset === 0 || loading}
+                onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+              >
+                <ChevronLeft className="size-3.5" />
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={offset + PAGE_SIZE >= total || loading}
+                onClick={() => setOffset(offset + PAGE_SIZE)}
+              >
+                Next
+                <ChevronRight className="size-3.5" />
+              </Button>
+            </div>
+          </CardFooter>
+        ) : null}
+      </Card>
+
+      {/* Detail / Edit Sheet */}
+      <Sheet
+        open={Boolean(selected)}
+        onOpenChange={(open) => {
+          if (!open) setSelected(null);
+        }}
+      >
+        <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
           {selected ? (
-            <div className="panel stack">
-              <strong>{selected.title}</strong>
-              <div className="mono muted">{selected.id}</div>
-              <pre style={{ whiteSpace: "pre-wrap", margin: 0 }}>{selected.content}</pre>
-            </div>
+            <>
+              <SheetHeader className="space-y-2 border-b pb-4">
+                <div className="flex flex-wrap items-center gap-1.5 pr-8">
+                  <Badge variant="secondary">{selected.scope}</Badge>
+                  {selected.project_slug ? (
+                    <Badge variant="outline" className="font-mono text-xs">
+                      {selected.project_slug}
+                    </Badge>
+                  ) : null}
+                  {selected.has_embedding ? (
+                    <Badge
+                      variant="outline"
+                      className="gap-1 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
+                    >
+                      <Sparkles className="size-2.5" />
+                      embedded
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline" className="text-muted-foreground">
+                      no vector
+                    </Badge>
+                  )}
+                  {selected.pinned ? (
+                    <Badge
+                      variant="outline"
+                      className="gap-1 border-amber-500/30 text-amber-600 dark:text-amber-400"
+                    >
+                      <Pin className="size-2.5" />
+                      pinned
+                    </Badge>
+                  ) : null}
+                </div>
+                <SheetTitle className="pr-8">{selected.title}</SheetTitle>
+                <SheetDescription className="flex flex-wrap items-center gap-1 font-mono text-xs">
+                  <span className="truncate">{selected.id}</span>
+                  <CopyButton value={selected.id} toastMessage="UUID copied" />
+                </SheetDescription>
+              </SheetHeader>
+
+              <div className="flex items-center justify-between px-4 pt-3">
+                <div className="inline-flex rounded-lg bg-muted p-0.5">
+                  <Button
+                    size="xs"
+                    variant={sheetMode === "view" ? "secondary" : "ghost"}
+                    onClick={() => setSheetMode("view")}
+                  >
+                    <Eye className="size-3" />
+                    View
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant={sheetMode === "edit" ? "secondary" : "ghost"}
+                    onClick={() => setSheetMode("edit")}
+                  >
+                    <Pencil className="size-3" />
+                    Edit
+                  </Button>
+                </div>
+                <CopyButton
+                  value={selected.content}
+                  label="Copy content"
+                  variant="outline"
+                  toastMessage="Content copied"
+                />
+              </div>
+
+              {sheetMode === "view" ? (
+                <div className="flex-1 space-y-4 px-4 py-4">
+                  {selected.logical_key ? (
+                    <div className="space-y-1">
+                      <div className="text-xs font-medium text-muted-foreground">
+                        Logical key
+                      </div>
+                      <code className="block rounded-md border bg-muted/40 px-2.5 py-1.5 font-mono text-xs">
+                        {selected.logical_key}
+                      </code>
+                    </div>
+                  ) : null}
+
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-muted-foreground">
+                      Content
+                    </div>
+                    <pre className="max-h-[420px] overflow-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+                      {selected.content}
+                    </pre>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-medium text-muted-foreground">
+                      Tags
+                    </div>
+                    {selected.tags.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {selected.tags.map((tag) => (
+                          <Badge
+                            key={tag}
+                            variant="outline"
+                            className="font-mono text-xs"
+                          >
+                            {tag}
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">No tags</p>
+                    )}
+                  </div>
+
+                  <Separator />
+
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <div className="text-muted-foreground">Status</div>
+                      <div className="mt-0.5 font-medium">{selected.status}</div>
+                    </div>
+                    <div>
+                      <div className="text-muted-foreground">Updated</div>
+                      <div className="mt-0.5 font-medium tabular-nums">
+                        {new Date(selected.updated_at).toLocaleString()}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <form
+                  id="edit-memory-form"
+                  className="flex-1 space-y-4 px-4 py-4"
+                  onSubmit={(e) => void onSaveEdit(e)}
+                >
+                  <div className="space-y-1.5">
+                    <Label htmlFor="edit-title">Title</Label>
+                    <Input
+                      id="edit-title"
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      required
+                      minLength={3}
+                      maxLength={140}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="edit-content">Content</Label>
+                    <Textarea
+                      id="edit-content"
+                      value={editContent}
+                      onChange={(e) => setEditContent(e.target.value)}
+                      required
+                      rows={10}
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="edit-tags">Tags (comma-separated)</Label>
+                    <Input
+                      id="edit-tags"
+                      value={editTags}
+                      onChange={(e) => setEditTags(e.target.value)}
+                      placeholder="engram, mcp, ops"
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between rounded-lg border px-3 py-2.5">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="edit-pinned" className="cursor-pointer">
+                        Pinned
+                      </Label>
+                      <p className="text-xs text-muted-foreground">
+                        Prioritize this memory in briefs and lists.
+                      </p>
+                    </div>
+                    <Switch
+                      id="edit-pinned"
+                      checked={editPinned}
+                      onCheckedChange={setEditPinned}
+                    />
+                  </div>
+                </form>
+              )}
+
+              <SheetFooter className="border-t bg-muted/30">
+                {sheetMode === "edit" ? (
+                  <div className="flex w-full items-center justify-end gap-2">
+                    <Button
+                      variant="outline"
+                      onClick={() => setSheetMode("view")}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="submit"
+                      form="edit-memory-form"
+                      disabled={savingEdit}
+                    >
+                      {savingEdit ? (
+                        <>
+                          <Loader2 className="size-4 animate-spin" />
+                          Saving…
+                        </>
+                      ) : (
+                        "Save changes"
+                      )}
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void togglePin(selected)}
+                    >
+                      {selected.pinned ? (
+                        <>
+                          <PinOff className="size-3.5" />
+                          Unpin
+                        </>
+                      ) : (
+                        <>
+                          <Pin className="size-3.5" />
+                          Pin
+                        </>
+                      )}
+                    </Button>
+                    {selected.status === "active" ? (
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        onClick={() => setArchiveTarget(selected)}
+                      >
+                        <Archive className="size-3.5" />
+                        Archive
+                      </Button>
+                    ) : null}
+                  </div>
+                )}
+              </SheetFooter>
+            </>
           ) : null}
+        </SheetContent>
+      </Sheet>
 
-          <form className="panel stack" onSubmit={(e) => void onCreateLesson(e)}>
-            <strong>New lesson</strong>
-            <div className="field">
-              <label htmlFor="lesson-scope">Scope</label>
-              <select id="lesson-scope" name="scope" defaultValue="workspace">
-                <option value="workspace">workspace</option>
-                <option value="user">user</option>
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor="lesson-title">Title</label>
-              <input id="lesson-title" name="title" required minLength={3} />
-            </div>
-            <div className="field">
-              <label htmlFor="lesson-content">Content</label>
-              <textarea id="lesson-content" name="content" required rows={3} />
-            </div>
-            <div className="field">
-              <label htmlFor="lesson-tags">Tags</label>
-              <input id="lesson-tags" name="tags" required placeholder="style,ops" />
-            </div>
-            <button className="btn btn-primary" type="submit">
-              Save lesson
-            </button>
-          </form>
+      {/* Create Memory Dialog */}
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>New memory</DialogTitle>
+            <DialogDescription>
+              Save a durable lesson or upsert keyed project context.
+            </DialogDescription>
+          </DialogHeader>
+          <Tabs
+            value={createTab}
+            onValueChange={(v) => setCreateTab(v as "lesson" | "context")}
+          >
+            <TabsList className="w-full">
+              <TabsTrigger value="lesson" className="flex-1">
+                Lesson
+              </TabsTrigger>
+              <TabsTrigger value="context" className="flex-1">
+                Project context
+              </TabsTrigger>
+            </TabsList>
 
-          <form className="panel stack" onSubmit={(e) => void onCreateContext(e)}>
-            <strong>Upsert project context</strong>
-            <div className="field">
-              <label htmlFor="ctx-project">Project slug</label>
-              <input id="ctx-project" name="project_slug" required />
-            </div>
-            <div className="field">
-              <label htmlFor="ctx-key">Logical key</label>
-              <input id="ctx-key" name="key" required placeholder="handoff/latest" />
-            </div>
-            <div className="field">
-              <label htmlFor="ctx-title">Title</label>
-              <input id="ctx-title" name="title" required minLength={3} />
-            </div>
-            <div className="field">
-              <label htmlFor="ctx-content">Content</label>
-              <textarea id="ctx-content" name="content" required rows={3} />
-            </div>
-            <div className="field">
-              <label htmlFor="ctx-tags">Tags</label>
-              <input id="ctx-tags" name="tags" placeholder="core" />
-            </div>
-            <button className="btn btn-primary" type="submit">
-              Upsert context
-            </button>
-          </form>
-        </div>
-      </div>
+            <TabsContent value="lesson" className="pt-3">
+              <form
+                className="space-y-4"
+                onSubmit={(e) => void onCreateLesson(e)}
+              >
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="lesson-scope">Scope</Label>
+                    <Select
+                      value={lessonScope}
+                      onValueChange={(v) => {
+                        if (v === "workspace" || v === "user") {
+                          setLessonScope(v);
+                        }
+                      }}
+                    >
+                      <SelectTrigger id="lesson-scope" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="workspace">workspace</SelectItem>
+                        <SelectItem value="user">user (personal)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex items-end pb-1">
+                    <div className="flex items-center gap-2">
+                      <Switch
+                        id="lesson-pinned"
+                        checked={lessonPinned}
+                        onCheckedChange={setLessonPinned}
+                      />
+                      <Label
+                        htmlFor="lesson-pinned"
+                        className="cursor-pointer font-normal"
+                      >
+                        Pin memory
+                      </Label>
+                    </div>
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="lesson-title">Title</Label>
+                  <Input
+                    id="lesson-title"
+                    value={lessonTitle}
+                    onChange={(e) => setLessonTitle(e.target.value)}
+                    required
+                    minLength={3}
+                    maxLength={140}
+                    placeholder="Concise, actionable rule"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="lesson-content">Content</Label>
+                  <Textarea
+                    id="lesson-content"
+                    value={lessonContent}
+                    onChange={(e) => setLessonContent(e.target.value)}
+                    required
+                    rows={5}
+                    placeholder="Details, rationale, and invariants…"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="lesson-tags">Tags (comma-separated)</Label>
+                  <Input
+                    id="lesson-tags"
+                    value={lessonTags}
+                    onChange={(e) => setLessonTags(e.target.value)}
+                    required
+                    placeholder="style, ops, security"
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setCreateOpen(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={creating}>
+                    {creating ? (
+                      <>
+                        <Loader2 className="size-4 animate-spin" />
+                        Saving…
+                      </>
+                    ) : (
+                      "Save lesson"
+                    )}
+                  </Button>
+                </DialogFooter>
+              </form>
+            </TabsContent>
+
+            <TabsContent value="context" className="pt-3">
+              <form
+                className="space-y-4"
+                onSubmit={(e) => void onCreateContext(e)}
+              >
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ctx-project">Project</Label>
+                    {projects.length > 0 ? (
+                      <Select
+                        value={ctxProject}
+                        onValueChange={(v) => {
+                          if (v !== null) setCtxProject(v);
+                        }}
+                      >
+                        <SelectTrigger id="ctx-project" className="w-full">
+                          <SelectValue placeholder="Select project" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {projects.map((p) => (
+                            <SelectItem key={p.id} value={p.slug}>
+                              {p.slug}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Input
+                        id="ctx-project"
+                        value={ctxProject}
+                        onChange={(e) => setCtxProject(e.target.value)}
+                        required
+                        placeholder="project-slug"
+                        className="font-mono text-xs"
+                      />
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ctx-key">Logical key</Label>
+                    <Input
+                      id="ctx-key"
+                      value={ctxKey}
+                      onChange={(e) => setCtxKey(e.target.value)}
+                      required
+                      placeholder="handoff/latest"
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ctx-title">Title</Label>
+                  <Input
+                    id="ctx-title"
+                    value={ctxTitle}
+                    onChange={(e) => setCtxTitle(e.target.value)}
+                    required
+                    minLength={3}
+                    maxLength={140}
+                    placeholder="Current status summary"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ctx-content">Content</Label>
+                  <Textarea
+                    id="ctx-content"
+                    value={ctxContent}
+                    onChange={(e) => setCtxContent(e.target.value)}
+                    required
+                    rows={5}
+                    placeholder="Markdown content…"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="ctx-tags">Tags (optional)</Label>
+                  <Input
+                    id="ctx-tags"
+                    value={ctxTags}
+                    onChange={(e) => setCtxTags(e.target.value)}
+                    placeholder="status, handoff"
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setCreateOpen(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={creating}>
+                    {creating ? (
+                      <>
+                        <Loader2 className="size-4 animate-spin" />
+                        Saving…
+                      </>
+                    ) : (
+                      "Upsert context"
+                    )}
+                  </Button>
+                </DialogFooter>
+              </form>
+            </TabsContent>
+          </Tabs>
+        </DialogContent>
+      </Dialog>
+
+      {/* Archive confirmation */}
+      <AlertDialog
+        open={Boolean(archiveTarget)}
+        onOpenChange={(open) => {
+          if (!open) setArchiveTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Archive this memory?</AlertDialogTitle>
+            <AlertDialogDescription>
+              &ldquo;{archiveTarget?.title}&rdquo; will be marked archived and
+              excluded from active briefs and vector search.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={archiving}
+              onClick={() => {
+                if (archiveTarget) void archive(archiveTarget);
+              }}
+            >
+              {archiving ? "Archiving…" : "Archive memory"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
