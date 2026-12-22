@@ -1,0 +1,105 @@
+# Standalone self-hosted Engram stack using pre-built GHCR multi-arch images.
+# No repository clone or local build required — only this file and a .env file.
+#
+# Quickstart:
+#   # Create .env with POSTGRES_PASSWORD, ENGRAM_APP_PASSWORD, BETTER_AUTH_SECRET
+#   docker compose -f docker-compose.ghcr.yml up -d
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-engram_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-engram}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - engram_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  migrate:
+    image: ghcr.io/giack/engram-mcp:${ENGRAM_VERSION:-latest}
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-engram_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-engram}
+      ENGRAM_APP_PASSWORD: ${ENGRAM_APP_PASSWORD:?Set ENGRAM_APP_PASSWORD in .env}
+    entrypoint: ["node", "/app/migrate-dist/migrate.js"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  engram-web:
+    image: ghcr.io/giack/engram-web:${ENGRAM_VERSION:-latest}
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-engram_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-engram}
+      DATABASE_APP_URL: postgres://engram_app:${ENGRAM_APP_PASSWORD:?Set ENGRAM_APP_PASSWORD in .env}@db:5432/${POSTGRES_DB:-engram}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in .env}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
+      NEXT_PUBLIC_APP_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
+      OAUTH_ISSUER: ${OAUTH_ISSUER:-http://localhost:3000}
+      MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-http://localhost:8787/mcp}
+      ALLOW_SIGNUPS: ${ALLOW_SIGNUPS:-true}
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:3000/api/healthz | grep -q '\"ok\":true'",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  engram-mcp:
+    image: ghcr.io/giack/engram-mcp:${ENGRAM_VERSION:-latest}
+    environment:
+      DATABASE_APP_URL: postgres://engram_app:${ENGRAM_APP_PASSWORD:?Set ENGRAM_APP_PASSWORD in .env}@db:5432/${POSTGRES_DB:-engram}
+      PORT: "8787"
+      HOST: "0.0.0.0"
+      SKIP_MIGRATE: "1"
+      AUTH_MODE: ${AUTH_MODE:-dual}
+      OAUTH_ISSUER: ${OAUTH_ISSUER:-http://localhost:3000}
+      OAUTH_JWKS_URL: ${OAUTH_JWKS_URL:-http://engram-web:3000/api/auth/jwks}
+      MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-http://localhost:8787/mcp}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${MCP_PORT:-8787}:8787"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      engram-web:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:8787/healthz | grep -q '\"ok\":true'",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+volumes:
+  engram_pgdata:

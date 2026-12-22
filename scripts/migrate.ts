@@ -7,6 +7,7 @@ import pg from "pg";
 import {
   applyMigrations,
   defaultMigrationsDir,
+  ensureAppRole,
 } from "./lib/migrate.js";
 
 const databaseUrl = process.env["DATABASE_URL"];
@@ -19,6 +20,12 @@ async function main(): Promise<void> {
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   try {
+    const appPassword = process.env["ENGRAM_APP_PASSWORD"]?.trim();
+    if (appPassword) {
+      await ensureAppRole(client, appPassword, (message) =>
+        console.log(message),
+      );
+    }
     const result = await applyMigrations({
       client,
       migrationsDir: defaultMigrationsDir(),
