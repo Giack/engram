@@ -350,13 +350,13 @@ describe("cursor adapter", () => {
 
 describe("markdown adapter", () => {
   it("imports generic multi-project markdown tree without legacy personal tags", () => {
-    const fixture = join(process.cwd(), "tests/fixtures/giack-context");
+    const fixture = join(process.cwd(), "tests/fixtures/markdown-context");
     expect(detectAdapter(fixture)).toBe("markdown");
     const plan = planAgentImport("markdown", { source: fixture });
     expect(validateAgentImportPlan(plan)).toEqual([]);
     expect(plan.projects.length).toBe(2);
     expect(
-      plan.projectContexts.every((c) => !c.tags.includes("giack")),
+      plan.projectContexts.every((c) => c.tags.includes("markdown")),
     ).toBe(true);
     const dry = formatAgentDryRun(plan);
     expect(dry).toContain("Adapter: markdown");

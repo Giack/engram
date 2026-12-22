@@ -1,82 +1,71 @@
 # Engram
 
-Multi-tenant shared LLM memory MCP service (`@engram/*`). Phase 1: PostgreSQL + RLS, `@engram/core` domain ops, and a stateless Hono Streamable HTTP MCP server (protocol `2026-07-28` + SEP-2640 skills).
+**Multi-tenant shared memory for coding agents** — over Streamable HTTP MCP, with a Next.js Web Dashboard, OAuth 2.1 authorization server, and hard PostgreSQL `FORCE ROW LEVEL SECURITY`.
 
-Package manager: **pnpm** (`packageManager` pinned in root `package.json`).
+Give Claude Code, Codex, Grok Build, Cursor, Antigravity, GitHub Copilot, and any MCP client one durable, token-efficient memory layer shared across tools and teammates while keeping personal preferences private.
 
-## Layout
+## Features
 
-```
-skills/shared-memory/SKILL.md   # Agent skill SSOT (synced into apps/mcp/skills)
-packages/core/                  # Types, Zod, auth, withTenantTx, ops + dashboard
-apps/mcp/                       # Hono MCP server (Node / Docker / Vercel)
-apps/web/                       # Next.js App Router dashboard (Better Auth)
-scripts/migrate.ts              # Idempotent SQL migrator (pnpm db:migrate)
-Dockerfile                      # Multi-stage Node 22 Alpine (ARG APP=mcp)
-docker-compose.yml              # pgvector:pg17 + migrate + engram-mcp
-db/migrations/                  # DDL + FORCE RLS (+ Better Auth tables)
-tests/                          # Isolation gates + MCP HTTP e2e + dashboard ops
-```
+- **8 typed MCP tools** with 2-layer progressive disclosure (`memory_get_brief` compact index → `memory_get(ids)` on demand)
+- **Hard multi-tenant isolation** via PostgreSQL `FORCE ROW LEVEL SECURITY` (`engram_app` non-superuser role, transaction-local `set_config(..., true)`)
+- **Three clean memory scopes**: `project` (shared per project), `workspace` (shared team lessons), `user` (private personal overlay across workspaces)
+- **Web Dashboard & OAuth 2.1 AS** (`apps/web`): Better Auth + Organizations, PKCE (`S256`), Dynamic Client Registration, EdDSA JWKS, API key management, memory/project browser, dark/light theme
+- **Hybrid search** (PostgreSQL FTS + optional `pgvector` `halfvec(1536)` RRF)
+- **Self-hostable in 2 minutes** with Docker Compose (pre-built multi-arch GHCR images or build from source)
+- **Agent memory importers** (`pnpm import-memories`) for Claude Code, Codex, Grok Build, Cursor, and Markdown
 
-## Prerequisites
+## Quickstart (Docker Compose — 2 minutes)
 
-- Node.js 20+ and [pnpm](https://pnpm.io) 10+ (`corepack enable`)
-- PostgreSQL 16+ (pgcrypto; pgvector optional)
-- Application DB role **without** `SUPERUSER` / `BYPASSRLS` (RLS must be real)
+### Option A: Pre-built GHCR images (no clone required)
 
-Example local roles:
-
-```sql
-CREATE USER engram_admin WITH PASSWORD 'engram_admin_dev' SUPERUSER;
-CREATE USER engram_app WITH PASSWORD 'engram_app_dev' NOSUPERUSER NOBYPASSRLS;
-CREATE DATABASE engram OWNER engram_admin;
-CREATE DATABASE engram_test OWNER engram_admin;
-GRANT CONNECT ON DATABASE engram TO engram_app;
-GRANT USAGE ON SCHEMA public TO engram_app;
-```
-
-## Setup
+Download [`docker-compose.ghcr.yml`](docker-compose.ghcr.yml), create a `.env` file with random secrets, and start the stack:
 
 ```bash
-cp .env.example .env
-corepack enable
-pnpm install
-export DATABASE_URL=postgres://engram_admin:engram_admin_dev@127.0.0.1:5432/engram
-export DATABASE_APP_URL=postgres://engram_app:engram_app_dev@127.0.0.1:5432/engram
-pnpm db:migrate
-pnpm build
+curl -fsSLO https://raw.githubusercontent.com/Giack/engram/main/docker-compose.ghcr.yml
+
+cat <<EOF > .env
+POSTGRES_USER=engram_admin
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+POSTGRES_DB=engram
+ENGRAM_APP_PASSWORD=$(openssl rand -hex 24)
+BETTER_AUTH_SECRET=$(openssl rand -base64 32)
+ALLOW_SIGNUPS=true
+EOF
+
+docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-## Run MCP server
+### Option B: Build from source
 
 ```bash
-pnpm dev:mcp
-# GET  /health    (liveness, no DB)
-# GET  /healthz   (readiness: SELECT 1 against Postgres)
-# GET  /skills/shared-memory/SKILL.md
-# POST /mcp       (Bearer API key, JSON-RPC)
-```
-
-### Self-hosted Docker
-
-Requires Docker Compose. Brings up the full stack: `pgvector/pgvector:pg17` + `migrate` + **Engram Web Dashboard / OAuth 2.1 AS** + **Engram MCP**, pre-wired in `AUTH_MODE=dual`.
-
-```bash
+git clone https://github.com/Giack/engram.git
+cd engram
 cp .env.example .env
 # Edit .env and set URL-safe random values for:
 #   POSTGRES_PASSWORD   (e.g. openssl rand -hex 24)
 #   ENGRAM_APP_PASSWORD (e.g. openssl rand -hex 24)
 #   BETTER_AUTH_SECRET  (e.g. openssl rand -base64 32)
 docker compose up --build
-# Web dashboard & OAuth AS: http://localhost:3000
-# MCP server:               http://localhost:8787/mcp
-# Health checks:            http://localhost:3000/api/healthz
-#                           http://localhost:8787/healthz
 ```
 
-Open `http://localhost:3000` to create your account (which auto-provisions a workspace) and mint an API key or connect an MCP client via local OAuth 2.1. For a private single-user/team instance, set `ALLOW_SIGNUPS=false` in `.env` after creating your initial account and restart `engram-web` (`docker compose up -d engram-web`).
+Both options start:
 
-Build individual images from the repo root:
+| Service | URL |
+| --- | --- |
+| Web Dashboard & OAuth 2.1 AS | `http://localhost:3000` |
+| MCP Server (`AUTH_MODE=dual`) | `http://localhost:8787/mcp` |
+| Web Health Check | `http://localhost:3000/api/healthz` |
+| MCP Health Check | `http://localhost:8787/healthz` |
+
+Open `http://localhost:3000` to create your first account (automatically provisions a workspace), then either connect an MCP client via OAuth 2.1 or mint an API key under **API keys**.
+
+For a private single-user or team instance, set `ALLOW_SIGNUPS=false` in `.env` after creating your initial account and restart `engram-web`:
+
+```bash
+docker compose up -d engram-web
+```
+
+Build individual container targets from source:
 
 ```bash
 docker build -f Dockerfile --target mcp -t engram-mcp .
@@ -85,88 +74,9 @@ docker build -f Dockerfile --target web -t engram-web .
 docker build -f Dockerfile --build-arg APP=web -t engram-web .
 ```
 
-Embeddings stay off by default (`embeddings_mode=none`). To enable local Ollama/TEI embeddings, set `EMBEDDING_BASE_URL` and `EMBEDDING_MODEL` in `.env`. Because the schema uses `halfvec(1536)`, use a **1536-dim** model (for example `openai/text-embedding-3-small` or a 1536-dim Ollama/TEI model; 768-dim models such as `nomic-embed-text` are incompatible).
+## Connect Your Coding Agent
 
-### Env vars
-
-| Var | Purpose |
-| --- | --- |
-| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Docker Compose Postgres admin credentials (URL-safe password) |
-| `ENGRAM_APP_PASSWORD` | Docker Compose password for the non-superuser `engram_app` RLS role |
-| `ALLOW_SIGNUPS` | `apps/web` signup toggle (`true` default; `false`/`0`/`no`/`off` disables sign-ups) |
-| `DATABASE_URL` | Admin / migrations (and Better Auth adapter) |
-| `DATABASE_APP_URL` | App pool (non-superuser, no bypassrls) — **required on Vercel** |
-| `PORT` / `HOST` | Local/Docker listen (default `8787` / `0.0.0.0`) |
-| `SKILLS_DIR` | Override skills root (default `apps/mcp/skills` after sync) |
-| `PG_POOL_MAX` | Optional pool size (default `5` on serverless) |
-| `SKIP_MIGRATE` | Docker entrypoint: `1` skips migrate when compose already ran it |
-| `EMBEDDING_BASE_URL` | Optional OpenAI-compatible embeddings base (Ollama/TEI/Gateway; 1536-dim model required for `halfvec(1536)`) |
-| `AUTH_MODE` | `api_key` (default) \| `dual` \| `oauth` — enables JWT dual-auth when not `api_key` |
-| `OAUTH_ISSUER` | Better Auth / OIDC issuer (`iss`) required for dual-auth |
-| `OAUTH_JWKS_URL` | JWKS URL for access-token verification |
-| `OAUTH_AUDIENCE` | Expected JWT `aud` (defaults to `MCP_RESOURCE_URL`) |
-| `MCP_RESOURCE_URL` | RFC 9728 resource identifier (and default audience), e.g. `https://host/mcp` |
-
-## Deploy on Vercel
-
-### MCP project (Node.js Fluid Compute)
-
-| Setting | Value |
-| --- | --- |
-| **Root Directory** | `apps/mcp` |
-| Framework | Other (rewrites → `/api`; not Edge) |
-| Install / Build | From `apps/mcp/vercel.json` (`pnpm` at monorepo root) |
-| Node.js | 22.x |
-
-| Name | Value |
-| --- | --- |
-| `DATABASE_APP_URL` | `postgres://engram_app:…@…/engram` (non-superuser, no `BYPASSRLS`) |
-| `DATABASE_URL` | Optional fallback if `DATABASE_APP_URL` unset |
-
-Entrypoint: `apps/mcp/api/index.ts`. Skills sync on MCP build.
-
-### Web dashboard project (Next.js)
-
-| Setting | Value |
-| --- | --- |
-| **Root Directory** | `apps/web` |
-| Framework | Next.js |
-| Install / Build | From `apps/web/vercel.json` |
-| Node.js | 22.x |
-
-| Name | Value |
-| --- | --- |
-| `DATABASE_APP_URL` | Same non-superuser URL as MCP (all tenant queries use `withTenantTx`) |
-| `DATABASE_URL` | Optional; Better Auth adapter prefers this when set |
-| `BETTER_AUTH_SECRET` | Required secret for session signing |
-| `BETTER_AUTH_URL` | Public origin of the web app (redirects / base URL) |
-| `NEXT_PUBLIC_APP_URL` | Same public origin (client) |
-| `OAUTH_ISSUER` | JWT `iss` + RFC 8414 issuer (web origin, **no** `/api/auth`) |
-| `MCP_RESOURCE_URL` | JWT `aud` / RFC 8707 resource (must match MCP project) |
-
-Better Auth tables are created by migrations `20260325000000_engram_better_auth.sql` + `20260327000000_engram_better_auth_oauth.sql` (`pnpm db:migrate`). Sessions map to Engram via `users.external_auth_id` + `workspaces.external_org_id` (organization plugin id). JWKS is served at `/api/auth/jwks`. OAuth 2.1 + PKCE + Dynamic Client Registration live under `/api/auth/oauth2/*`; discovery is at `/.well-known/oauth-authorization-server`.
-
-### Dual-auth wiring (MCP ↔ web)
-
-On the **MCP** Vercel project (`engram`):
-
-| Name | Example |
-| --- | --- |
-| `AUTH_MODE` | `dual` |
-| `OAUTH_ISSUER` | `https://engram-web-eight.vercel.app` |
-| `OAUTH_JWKS_URL` | `https://engram-web-eight.vercel.app/api/auth/jwks` |
-| `MCP_RESOURCE_URL` | `https://engram-seven-ruby.vercel.app/mcp` |
-
-On the **web** Vercel project (`engram-web`):
-
-| Name | Example |
-| --- | --- |
-| `OAUTH_ISSUER` | `https://engram-web-eight.vercel.app` |
-| `MCP_RESOURCE_URL` | `https://engram-seven-ruby.vercel.app/mcp` |
-
-## Client configs
-
-Replace `ENGRAM_URL` and `ENGRAM_API_KEY`.
+Replace `ENGRAM_URL` (e.g. `http://localhost:8787` or `https://engram.example.com`) and `ENGRAM_API_KEY` (`sk_…` minted in the dashboard). Clients supporting MCP OAuth 2.1 can connect directly to `ENGRAM_URL/mcp` without an API key.
 
 **Claude Code** — `.mcp.json`:
 
@@ -175,42 +85,39 @@ Replace `ENGRAM_URL` and `ENGRAM_API_KEY`.
   "mcpServers": {
     "engram": {
       "type": "http",
-      "url": "https://ENGRAM_URL/mcp",
+      "url": "http://localhost:8787/mcp",
       "headers": { "Authorization": "Bearer ENGRAM_API_KEY" }
     }
   }
 }
 ```
 
-**Codex** — MCP HTTP remote with Bearer header pointing at `/mcp`.
+**Codex** — remote Streamable HTTP MCP server pointing at `http://localhost:8787/mcp` with `Authorization: Bearer ENGRAM_API_KEY` (or OAuth 2.1).
 
-**GitHub Copilot** — add Engram as an MCP server URL `https://ENGRAM_URL/mcp` with Authorization bearer.
+**Cursor / Antigravity / GitHub Copilot / Grok** — add a Streamable HTTP MCP server with URL `http://localhost:8787/mcp` and header `Authorization: Bearer ENGRAM_API_KEY`.
 
-**Grok** — configure Streamable HTTP MCP endpoint `https://ENGRAM_URL/mcp` with the workspace API key.
-
-Download the skill locally:
+**Agent Skill (`SKILL.md`)** — download locally or read via MCP (`skills/list` / `resources/read` on `skill://shared-memory/SKILL.md`):
 
 ```bash
-curl -fsSL https://ENGRAM_URL/skills/shared-memory/SKILL.md -o SKILL.md
+curl -fsSL http://localhost:8787/skills/shared-memory/SKILL.md -o SKILL.md
 ```
 
-Or via MCP: `skills/list` / `resources/read` on `skill://shared-memory/SKILL.md`.
+## MCP Tools
 
-## Tools
-
-| Tool | Role |
+| Tool | Purpose |
 | --- | --- |
-| `memory_get_brief` | Token-budgeted brief (`detail=compact` / `format=markdown` by default; optional `task_hint`) |
-| `memory_search` | Hybrid FTS + optional halfvec RRF across allowed scopes |
-| `memory_upsert_context` | Idempotent project context by key (`handoff/latest` for session handoffs) |
-| `memory_save_lesson` | Lesson with `scope=workspace` (default) or `scope=user` (RLS-enforced; optional `pinned`) |
-| `memory_archive` | Archive / supersede |
-| `project_list` | List workspace projects (hides soft-archived unless `include_archived`; allowlist-aware) |
-| `project_upsert` | Create/update project by slug |
+| `memory_get_brief` | Token-budgeted project brief (`detail=compact`, `format=markdown` default; optional `task_hint`) |
+| `memory_get` | Layer 2 UUID fetch (1–20 ids) to expand indexed entries from a compact brief |
+| `memory_search` | Hybrid FTS + optional `halfvec(1536)` RRF search across allowed scopes |
+| `memory_upsert_context` | Idempotent project context upsert by logical key (`handoff/latest` for session handoffs) |
+| `memory_save_lesson` | Save lesson with `scope=workspace` (default) or `scope=user` (RLS-enforced; optional `pinned`) |
+| `memory_archive` | Archive or supersede a memory |
+| `project_list` | List workspace projects (hides archived unless `include_archived=true`; allowlist-aware) |
+| `project_upsert` | Create or update a project by slug |
 
-## Import coding-agent memories
+## Import Existing Agent Memories
 
-Import existing memories and instructions from Claude Code, Codex, Grok Build, Cursor, or generic Markdown trees via `pnpm import-memories`:
+Migrate existing instructions and memories from Claude Code, Codex, Grok Build, Cursor, or Markdown trees using `pnpm import-memories`:
 
 ```bash
 # Preview & Zod-validate offline (auto-detects adapter)
@@ -220,7 +127,7 @@ pnpm import-memories -- --source ~/.claude/projects --dry-run
 ENGRAM_URL=http://localhost:8787/mcp ENGRAM_API_KEY=sk_... \
   pnpm import-memories -- --from claude-code --source ~/.claude/projects
 
-# Explicit adapters & options
+# Explicit adapters
 pnpm import-memories -- --from codex --source . --project my-app --dry-run
 pnpm import-memories -- --from grok-build --source ./.grok --dry-run
 pnpm import-memories -- --from cursor --source . --project my-app --dry-run
@@ -239,53 +146,77 @@ ENGRAM_URL=http://localhost:8787/mcp ENGRAM_API_KEY=sk_... \
 | `cursor` | `.cursor/rules/*.mdc` (preserves `description`/`globs`/`alwaysApply`), `.cursorrules` |
 | `markdown` | Multi-project Markdown trees (`projects/`, `profile.md`, `inbox.md`) or arbitrary `.md` directories/files |
 
-Transport auto-selects **MCP HTTP** when `ENGRAM_URL` / `--url` is set, otherwise **direct DB** (`DATABASE_APP_URL` / `DATABASE_URL`). Idempotent via logical-key upsert and content-hash lesson dedup; oversized sections automatically split into `part-N` entries.
+Transport auto-selects **MCP HTTP** when `ENGRAM_URL` / `--url` is set, otherwise **direct DB** (`DATABASE_APP_URL` / `DATABASE_URL`). Imports are idempotent via logical-key upsert and content-hash lesson deduplication; oversized sections automatically split into `part-N` entries.
 
-## Import Giack/context (Phase 2)
+## Architecture & Security
 
-```bash
-# Offline: plan + Zod-validate without DB/API key
-pnpm import-context -- --source ./path/to/context --dry-run
-
-# Real import (auto-ensures each project slug, then upserts)
-DATABASE_APP_URL=... ENGRAM_API_KEY=... pnpm import-context -- --source ./path/to/context
+```
+skills/shared-memory/SKILL.md   # Agent skill SSOT (synced into apps/mcp/skills)
+packages/core/                  # Domain types, Zod schemas, auth, withTenantTx, ops
+apps/mcp/                       # Stateless Hono Streamable HTTP MCP server (Node / Docker / Vercel)
+apps/web/                       # Next.js App Router dashboard + Better Auth OAuth 2.1 AS
+scripts/                        # Migrator, embedding backfill, coding-agent memory importers
+db/migrations/                  # PostgreSQL DDL + FORCE RLS (+ Better Auth / OAuth tables)
+tests/                          # RLS isolation gates, MCP HTTP e2e, importer & dashboard tests
 ```
 
-| Source | Destination |
+- **Database-enforced multi-tenancy**: `projects`, `memories`, `memory_revisions`, and `usage_monthly` use `FORCE ROW LEVEL SECURITY`. Every runtime query runs via `withTenantTx`, setting `app.workspace_id`, `app.user_id`, `app.allow_user_read`, and `app.allow_user_write` with `set_config(..., true)` (transaction-local, safe under PgBouncer / Supavisor).
+- **Scoped credentials**: API keys are stored as SHA-256 hashes only (`sk_…` shown once). Personal lesson writes (`scope=user`) are enforced by RLS and disabled by default on OAuth tokens.
+- **Dual-auth (`AUTH_MODE=dual`)**: accepts both opaque API keys and Better Auth OAuth 2.1 JWTs (verified via JWKS, `/.well-known/oauth-protected-resource`, RFC 9728).
+- **Optional embeddings**: disabled by default (`embeddings_mode=none`, pure FTS). Schema uses `halfvec(1536)` — use a **1536-dim** model (e.g. `openai/text-embedding-3-small` or a 1536-dim Ollama/TEI model; 768-dim models such as `nomic-embed-text` are incompatible).
+
+See [SECURITY.md](SECURITY.md) for vulnerability reporting.
+
+## Environment Variables
+
+| Variable | Purpose |
 | --- | --- |
-| `projects/<slug>.md` | Project `<slug>` context (H2 → logical keys; IT/EN mapped) |
-| `projects/<slug>/<doc>.md` | Project `<slug>` context under `docs/<doc-slug>/…` |
-| `profile.md` | User personal lessons (`profile` tags) |
-| `inbox.md` | Workspace lessons (dated bullets, `inbox` + author tags) |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Docker Compose Postgres admin credentials (use URL-safe passwords) |
+| `ENGRAM_APP_PASSWORD` | Password for the non-superuser `engram_app` RLS role |
+| `ALLOW_SIGNUPS` | Web signup toggle (`true` default; `false`/`0`/`no`/`off` disables registrations) |
+| `DATABASE_URL` | Admin / migrations (and Better Auth adapter) |
+| `DATABASE_APP_URL` | Non-superuser app pool (**required** in production / Vercel) |
+| `BETTER_AUTH_SECRET` | Session signing secret (required in production) |
+| `BETTER_AUTH_URL` / `NEXT_PUBLIC_APP_URL` | Public origin of `apps/web` |
+| `PORT` / `HOST` | Standalone server listen address (default `8787` / `0.0.0.0`) |
+| `PG_POOL_MAX` | Optional pool size (default `5` on serverless) |
+| `SKIP_MIGRATE` | Docker entrypoint: `1` skips migrations when Compose `migrate` service ran them |
+| `SKILLS_DIR` | Override skills root (default `apps/mcp/skills` after sync) |
+| `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_API_KEY` | Optional OpenAI-compatible embeddings (1536-dim for `halfvec(1536)`) |
+| `AUTH_MODE` | `api_key` (default in direct dev; `dual` in Compose) \| `dual` \| `oauth` |
+| `OAUTH_ISSUER` | Better Auth / OIDC issuer origin (no `/api/auth`) |
+| `OAUTH_JWKS_URL` | JWKS URL for access-token verification |
+| `OAUTH_AUDIENCE` | Expected JWT `aud` (defaults to `MCP_RESOURCE_URL`) |
+| `MCP_RESOURCE_URL` | RFC 9728 resource identifier (and default JWT `aud`), e.g. `https://engram.example.com/mcp` |
 
-Ignores `README.md`, `supabase/`, and hidden directories. Idempotent via logical-key upsert + content-hash lesson dedup. Oversized sections (>8000 chars) split into `<key>/part-N`.
+## Deploy on Vercel
 
-## Tests
+Deploy as two Vercel projects from the same monorepo (Node.js 22.x):
 
-Uses a real Postgres database (`engram_test` by default) and the `engram_app` role:
+1. **MCP Server (`apps/mcp`)** — Root Directory `apps/mcp`, Framework `Other`, env: `DATABASE_APP_URL`, `AUTH_MODE=dual`, `OAUTH_ISSUER=https://engram-web.example.com`, `OAUTH_JWKS_URL=https://engram-web.example.com/api/auth/jwks`, `MCP_RESOURCE_URL=https://engram.example.com/mcp`.
+2. **Web Dashboard & OAuth AS (`apps/web`)** — Root Directory `apps/web`, Framework `Next.js`, env: `DATABASE_APP_URL`, optional `DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL=https://engram-web.example.com`, `NEXT_PUBLIC_APP_URL=https://engram-web.example.com`, `OAUTH_ISSUER=https://engram-web.example.com`, `MCP_RESOURCE_URL=https://engram.example.com/mcp`.
+
+Apply migrations with `pnpm db:migrate` (or `.github/workflows/migrate.yml`).
+
+## Local Development & Tests
 
 ```bash
+cp .env.example .env
+corepack enable
+pnpm install --frozen-lockfile
+
 export DATABASE_URL=postgres://engram_admin:engram_admin_dev@127.0.0.1:5432/engram_test
 export DATABASE_APP_URL=postgres://engram_app:engram_app_dev@127.0.0.1:5432/engram_test
+
+pnpm build
+pnpm typecheck
 pnpm test
 ```
 
-Gates covered:
+See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
-1. Cross-workspace hard isolation  
-2. User lessons boundary (RLS write + overlay read)  
-3. Transaction-pooling concurrency (20 concurrent, zero GUC leak)  
-4. Upsert idempotency + revision on change  
-5. Brief `max_tokens` budget + valid JSON  
+## License
 
-Plus MCP HTTP e2e: `initialize`, `tools/list`, `tools/call`, `skills/list`, `resources/read`, skill HTTP download, 401 on bad/revoked tokens.
+Licensed under the [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`).
 
-## Design notes
-
-- Tenant GUCs are set with `set_config(..., true)` inside `BEGIN`/`COMMIT` so transaction pooling (Supavisor / PgBouncer) cannot leak `app.workspace_id`.
-- API keys are stored as SHA-256 hashes only; raw secrets are never logged.
-- Dual-auth (optional): opaque Bearer API keys stay unchanged; when `AUTH_MODE` allows oauth and issuer/JWKS are set, JWTs are verified via JWKS and mapped through `users.external_auth_id` + `workspaces.external_org_id` into the same `AuthContext` / `withTenantTx` path. `GET /.well-known/oauth-protected-resource` advertises RFC 9728 metadata (404 when OAuth is off).
-- Personal lesson writes are intentionally allowed to hit the database so RLS is the enforcement point when `allow_user_lessons_write = false`.
-- Phase 2.5 briefs use a relevance gate (pinned / tag overlap / `task_hint`) and per-scope token quotas; `omitted_lessons_count` signals when to call `memory_search`.
-- Phase 3 embeddings are optional: when `embeddings_mode !== 'none'` and `ENGRAM_EMBEDDING_API_KEY` / `OPENAI_API_KEY` is set, writes store `halfvec(1536)` and search/briefs use hybrid RRF; otherwise FTS-only with zero embedding egress.
-- Migration `20260322000000_engram_phase25_3.sql` adds `pinned` / `last_hit_at` always, and `embedding halfvec(1536)` + HNSW only when `halfvec` is available (pgvector ≥ 0.7).
+For commercial licensing or managed cloud hosting inquiries, contact the repository maintainers.

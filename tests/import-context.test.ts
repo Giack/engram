@@ -21,7 +21,7 @@ import {
   SOURCE_AGENT,
 } from "../scripts/lib/context-import.js";
 
-const FIXTURE = join(process.cwd(), "tests/fixtures/giack-context");
+const FIXTURE = join(process.cwd(), "tests/fixtures/markdown-context");
 
 describe("context-import pure helpers", () => {
   it("maps Italian and English H2 headings to canonical keys", () => {

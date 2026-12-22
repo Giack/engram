@@ -15,7 +15,7 @@ import {
   type SeedResult,
 } from "./helpers/db.js";
 
-const FIXTURE = join(process.cwd(), "tests/fixtures/giack-context");
+const FIXTURE = join(process.cwd(), "tests/fixtures/markdown-context");
 
 describe("import-context Phase 2 integration (real Postgres)", () => {
   let appPool: Pool;
@@ -34,7 +34,7 @@ describe("import-context Phase 2 integration (real Postgres)", () => {
     await adminPool?.end();
   });
 
-  it("imports a Giack/context-shaped tree twice with zero duplicates", async () => {
+  it("imports a Markdown context-shaped tree twice with zero duplicates", async () => {
     const auth = await authenticateBearer(
       appPool,
       `Bearer ${seed.keys.personalWithUserWrite}`,

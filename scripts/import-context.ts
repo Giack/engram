@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 /**
- * Phase 2 migration: Giack/context Markdown tree → Engram.
+ * Phase 2 migration: Markdown context tree → Engram.
  *
  *   projects/<slug>.md           → project `<slug>` context (H2 → logical keys)
  *   projects/<slug>/<doc>.md     → project `<slug>` context under docs/<doc>
