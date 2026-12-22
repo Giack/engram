@@ -371,25 +371,38 @@ export async function listMemories(
     const params: unknown[] = [];
     const clauses: string[] = [];
 
-    params.push(auth.workspaceId);
-    const wsIdx = params.length;
-    params.push(auth.userId);
-    const userIdx = params.length;
+    let wsIdx: number | null = null;
+    const ensureWsIdx = (): number => {
+      if (wsIdx === null) {
+        params.push(auth.workspaceId);
+        wsIdx = params.length;
+      }
+      return wsIdx;
+    };
+
+    let userIdx: number | null = null;
+    const ensureUserIdx = (): number => {
+      if (userIdx === null) {
+        params.push(auth.userId);
+        userIdx = params.length;
+      }
+      return userIdx;
+    };
 
     const scopeParts: string[] = [];
-    for (const scope of input.scopes) {
+    for (const scope of new Set(input.scopes)) {
       if (scope === "project") {
         scopeParts.push(
-          `(m.scope = 'project' AND m.workspace_id = $${wsIdx})`,
+          `(m.scope = 'project' AND m.workspace_id = $${ensureWsIdx()})`,
         );
       } else if (scope === "workspace") {
         scopeParts.push(
-          `(m.scope = 'workspace' AND m.workspace_id = $${wsIdx})`,
+          `(m.scope = 'workspace' AND m.workspace_id = $${ensureWsIdx()})`,
         );
       } else if (scope === "user") {
         if (auth.allowUserLessonsRead) {
           scopeParts.push(
-            `(m.scope = 'user' AND m.owner_user_id = $${userIdx})`,
+            `(m.scope = 'user' AND m.owner_user_id = $${ensureUserIdx()})`,
           );
         }
       } else {
