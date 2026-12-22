@@ -59,35 +59,48 @@ pnpm dev:mcp
 
 ### Self-hosted Docker
 
-Requires Docker Compose. Brings up `pgvector/pgvector:pg17` + Engram MCP (migrations run once via the `migrate` service).
+Requires Docker Compose. Brings up the full stack: `pgvector/pgvector:pg17` + `migrate` + **Engram Web Dashboard / OAuth 2.1 AS** + **Engram MCP**, pre-wired in `AUTH_MODE=dual`.
 
 ```bash
+cp .env.example .env
+# Edit .env and set URL-safe random values for:
+#   POSTGRES_PASSWORD   (e.g. openssl rand -hex 24)
+#   ENGRAM_APP_PASSWORD (e.g. openssl rand -hex 24)
+#   BETTER_AUTH_SECRET  (e.g. openssl rand -base64 32)
 docker compose up --build
-# GET  http://127.0.0.1:8787/healthz
-# POST http://127.0.0.1:8787/mcp
+# Web dashboard & OAuth AS: http://localhost:3000
+# MCP server:               http://localhost:8787/mcp
+# Health checks:            http://localhost:3000/api/healthz
+#                           http://localhost:8787/healthz
 ```
 
-Image build (MCP is the supported Docker `APP` target):
+Open `http://localhost:3000` to create your account (which auto-provisions a workspace) and mint an API key or connect an MCP client via local OAuth 2.1. For a private single-user/team instance, set `ALLOW_SIGNUPS=false` in `.env` after creating your initial account and restart `engram-web` (`docker compose up -d engram-web`).
+
+Build individual images from the repo root:
 
 ```bash
-docker build -f Dockerfile --build-arg APP=mcp -t engram-mcp .
+docker build -f Dockerfile --target mcp -t engram-mcp .
+docker build -f Dockerfile --target web -t engram-web .
+# Or via build-arg:
+docker build -f Dockerfile --build-arg APP=web -t engram-web .
 ```
 
-Dashboard (`apps/web`) deploys as a **second Vercel project** (`rootDirectory: apps/web`). For self-hosted web: `pnpm --filter @engram/web build && pnpm --filter @engram/web start` (Next `output: "standalone"` is enabled).
-
-Embeddings stay off by default (`embeddings_mode=none`). For local Ollama/TEI, set `EMBEDDING_BASE_URL` (and optional `EMBEDDING_MODEL`) on `engram-mcp` — no Vercel env vars required.
+Embeddings stay off by default (`embeddings_mode=none`). To enable local Ollama/TEI embeddings, set `EMBEDDING_BASE_URL` and `EMBEDDING_MODEL` in `.env`. Because the schema uses `halfvec(1536)`, use a **1536-dim** model (for example `openai/text-embedding-3-small` or a 1536-dim Ollama/TEI model; 768-dim models such as `nomic-embed-text` are incompatible).
 
 ### Env vars
 
 | Var | Purpose |
 | --- | --- |
-| `DATABASE_URL` | Admin / migrations |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Docker Compose Postgres admin credentials (URL-safe password) |
+| `ENGRAM_APP_PASSWORD` | Docker Compose password for the non-superuser `engram_app` RLS role |
+| `ALLOW_SIGNUPS` | `apps/web` signup toggle (`true` default; `false`/`0`/`no`/`off` disables sign-ups) |
+| `DATABASE_URL` | Admin / migrations (and Better Auth adapter) |
 | `DATABASE_APP_URL` | App pool (non-superuser, no bypassrls) — **required on Vercel** |
 | `PORT` / `HOST` | Local/Docker listen (default `8787` / `0.0.0.0`) |
 | `SKILLS_DIR` | Override skills root (default `apps/mcp/skills` after sync) |
 | `PG_POOL_MAX` | Optional pool size (default `5` on serverless) |
 | `SKIP_MIGRATE` | Docker entrypoint: `1` skips migrate when compose already ran it |
-| `EMBEDDING_BASE_URL` | Optional OpenAI-compatible embeddings base (Ollama/TEI/Gateway) |
+| `EMBEDDING_BASE_URL` | Optional OpenAI-compatible embeddings base (Ollama/TEI/Gateway; 1536-dim model required for `halfvec(1536)`) |
 | `AUTH_MODE` | `api_key` (default) \| `dual` \| `oauth` — enables JWT dual-auth when not `api_key` |
 | `OAUTH_ISSUER` | Better Auth / OIDC issuer (`iss`) required for dual-auth |
 | `OAUTH_JWKS_URL` | JWKS URL for access-token verification |

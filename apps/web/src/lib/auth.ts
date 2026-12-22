@@ -3,6 +3,7 @@ import { jwt, organization } from "better-auth/plugins";
 import { mcp } from "@better-auth/mcp";
 import { provisionEngramTenant } from "@engram/core";
 import { getAuthPool } from "./db";
+import { isSignupsAllowed } from "./signup-config";
 
 function baseURL(): string {
   return (
@@ -121,122 +122,161 @@ const OAUTH_SCOPES = [
   "write",
 ] as const;
 
-export const auth = betterAuth({
-  baseURL: baseURL(),
-  secret: authSecret(),
-  database: getAuthPool(),
-  emailAndPassword: {
-    enabled: true,
-  },
-  // Session JWTs share the OAuth access-token signing key; clients must use
-  // /oauth2/token instead of the JWT plugin's /token route.
-  disabledPaths: ["/token"],
-  plugins: [
-    organization({
-      allowUserToCreateOrganization: true,
-    }),
-    jwt({
-      disableSettingJwtHeader: true,
-      jwt: {
-        // Origin issuer so AS metadata is at /.well-known/oauth-authorization-server.
-        issuer: oauthIssuer(),
-        // Keep session-JWT aud off the MCP resource so stray session tokens
-        // cannot satisfy packages/core oauth audience checks.
-        audience: oauthIssuer(),
-        definePayload: async ({ user, session }) => {
-          const orgId =
-            (session as { activeOrganizationId?: string | null })
-              .activeOrganizationId ?? null;
-          return {
-            sub: user.id,
-            email: user.email,
-            org_id: orgId,
-            scope: "read write",
-          };
+function createAuth() {
+  const allowSignups = isSignupsAllowed();
+
+  return betterAuth({
+    baseURL: baseURL(),
+    secret: authSecret(),
+    database: getAuthPool(),
+    emailAndPassword: {
+      enabled: true,
+      disableSignUp: !allowSignups,
+    },
+    // Session JWTs share the OAuth access-token signing key; clients must use
+    // /oauth2/token instead of the JWT plugin's /token route.
+    disabledPaths: ["/token"],
+    plugins: [
+      organization({
+        allowUserToCreateOrganization: true,
+      }),
+      jwt({
+        disableSettingJwtHeader: true,
+        jwt: {
+          // Origin issuer so AS metadata is at /.well-known/oauth-authorization-server.
+          issuer: oauthIssuer(),
+          // Keep session-JWT aud off the MCP resource so stray session tokens
+          // cannot satisfy packages/core oauth audience checks.
+          audience: oauthIssuer(),
+          definePayload: async ({ user, session }) => {
+            const orgId =
+              (session as { activeOrganizationId?: string | null })
+                .activeOrganizationId ?? null;
+            return {
+              sub: user.id,
+              email: user.email,
+              org_id: orgId,
+              scope: "read write",
+            };
+          },
         },
-      },
-    }),
-    mcp({
-      loginPage: "/sign-in",
-      consentPage: "/consent",
-      resource: mcpResourceUrl(),
-      scopes: [...OAUTH_SCOPES],
-      allowDynamicClientRegistration: true,
-      allowUnauthenticatedClientRegistration: true,
-      clientRegistrationDefaultApplicationType: "infer",
-      clientRegistrationDefaultScopes: ["openid", "offline_access", "read", "write"],
-      // Consent (and JWT org_id) is keyed to the active Better Auth organization.
-      postLogin: {
-        page: "/sign-in",
-        shouldRedirect: () => false,
-        consentReferenceId: ({ session }) => {
-          const orgId = (
-            session as { activeOrganizationId?: string | null }
-          ).activeOrganizationId;
-          if (!orgId) {
-            throw new APIError("BAD_REQUEST", {
-              error: "invalid_request",
-              error_description:
-                "Active organization is required before authorizing MCP clients",
+      }),
+      mcp({
+        loginPage: "/sign-in",
+        consentPage: "/consent",
+        resource: mcpResourceUrl(),
+        scopes: [...OAUTH_SCOPES],
+        allowDynamicClientRegistration: true,
+        allowUnauthenticatedClientRegistration: true,
+        clientRegistrationDefaultApplicationType: "infer",
+        clientRegistrationDefaultScopes: ["openid", "offline_access", "read", "write"],
+        // Consent (and JWT org_id) is keyed to the active Better Auth organization.
+        postLogin: {
+          page: "/sign-in",
+          shouldRedirect: () => false,
+          consentReferenceId: ({ session }) => {
+            const orgId = (
+              session as { activeOrganizationId?: string | null }
+            ).activeOrganizationId;
+            if (!orgId) {
+              throw new APIError("BAD_REQUEST", {
+                error: "invalid_request",
+                error_description:
+                  "Active organization is required before authorizing MCP clients",
+              });
+            }
+            return orgId;
+          },
+        },
+        customAccessTokenClaims: ({ referenceId }) => {
+          if (!referenceId) return {};
+          return { org_id: referenceId };
+        },
+        // Serverless-friendly: seed MCP resource once per process, not per request.
+        resourceSeedScope: "process",
+      }),
+    ],
+    databaseHooks: {
+      user: {
+        create: {
+          before: async (user) => {
+            if (!isSignupsAllowed()) {
+              throw new APIError("FORBIDDEN", {
+                message: "Sign-ups are disabled on this instance",
+              });
+            }
+            return { data: user };
+          },
+          after: async (user) => {
+            const { orgId } = await ensureTenantForUser({
+              id: user.id,
+              email: user.email,
+              name: user.name,
             });
-          }
-          return orgId;
+            // Best-effort: activate org on any existing sessions.
+            await getAuthPool().query(
+              `
+              UPDATE session
+              SET "activeOrganizationId" = $2
+              WHERE "userId" = $1
+                AND ("activeOrganizationId" IS NULL OR "activeOrganizationId" = '')
+              `,
+              [user.id, orgId],
+            );
+          },
         },
       },
-      customAccessTokenClaims: ({ referenceId }) => {
-        if (!referenceId) return {};
-        return { org_id: referenceId };
-      },
-      // Serverless-friendly: seed MCP resource once per process, not per request.
-      resourceSeedScope: "process",
-    }),
-  ],
-  databaseHooks: {
-    user: {
-      create: {
-        after: async (user) => {
-          const { orgId } = await ensureTenantForUser({
-            id: user.id,
-            email: user.email,
-            name: user.name,
-          });
-          // Best-effort: activate org on any existing sessions.
-          await getAuthPool().query(
-            `
-            UPDATE session
-            SET "activeOrganizationId" = $2
-            WHERE "userId" = $1
-              AND ("activeOrganizationId" IS NULL OR "activeOrganizationId" = '')
-            `,
-            [user.id, orgId],
-          );
-        },
-      },
-    },
-    session: {
-      create: {
-        before: async (session) => {
-          const pool = getAuthPool();
-          const member = await pool.query<{ organization_id: string }>(
-            `
-            SELECT "organizationId" AS organization_id
-            FROM member
-            WHERE "userId" = $1
-            ORDER BY "createdAt" ASC
-            LIMIT 1
-            `,
-            [session.userId],
-          );
-          const orgId = member.rows[0]?.organization_id;
-          if (!orgId) return { data: session };
-          return {
-            data: {
-              ...session,
-              activeOrganizationId: session.activeOrganizationId ?? orgId,
-            },
-          };
+      session: {
+        create: {
+          before: async (session) => {
+            const pool = getAuthPool();
+            const member = await pool.query<{ organization_id: string }>(
+              `
+              SELECT "organizationId" AS organization_id
+              FROM member
+              WHERE "userId" = $1
+              ORDER BY "createdAt" ASC
+              LIMIT 1
+              `,
+              [session.userId],
+            );
+            const orgId = member.rows[0]?.organization_id;
+            if (!orgId) return { data: session };
+            return {
+              data: {
+                ...session,
+                activeOrganizationId: session.activeOrganizationId ?? orgId,
+              },
+            };
+          },
         },
       },
     },
+  });
+}
+
+export type EngramAuth = ReturnType<typeof createAuth>;
+
+let authInstance: EngramAuth | null = null;
+
+/** Lazily create the Better Auth instance so `next build` needs no DB/secret env. */
+export function getAuth(): EngramAuth {
+  if (!authInstance) {
+    authInstance = createAuth();
+  }
+  return authInstance;
+}
+
+/** Test helper to clear the cached Better Auth instance. */
+export function resetAuthForTests(): void {
+  authInstance = null;
+}
+
+/** Backwards-compatible lazy proxy forwarding to `getAuth()`. */
+export const auth: EngramAuth = new Proxy({} as EngramAuth, {
+  get(_target, prop) {
+    const instance = getAuth();
+    const value = Reflect.get(instance, prop, instance);
+    return typeof value === "function" ? value.bind(instance) : value;
   },
 });

@@ -1,12 +1,21 @@
 import { toNextJsHandler } from "better-auth/next-js";
-import { auth } from "@/lib/auth";
+import { getAuth } from "@/lib/auth";
 import { getAuthPool } from "@/lib/db";
 import {
   restoreLoopbackRedirectUri,
   type OauthClientRedirectRecord,
 } from "@/lib/oauth-loopback";
 
-const baseHandlers = toNextJsHandler(auth);
+export const dynamic = "force-dynamic";
+
+let handlers: ReturnType<typeof toNextJsHandler> | null = null;
+
+function getHandlers(): ReturnType<typeof toNextJsHandler> {
+  if (!handlers) {
+    handlers = toNextJsHandler(getAuth());
+  }
+  return handlers;
+}
 
 async function lookupOauthClient(
   clientId: string,
@@ -28,7 +37,9 @@ export async function GET(request: Request): Promise<Response> {
     request,
     lookupOauthClient,
   );
-  return baseHandlers.GET(normalized);
+  return getHandlers().GET(normalized);
 }
 
-export const { POST } = baseHandlers;
+export async function POST(request: Request): Promise<Response> {
+  return getHandlers().POST(request);
+}
