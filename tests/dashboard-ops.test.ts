@@ -96,6 +96,79 @@ describe("dashboard ops (RLS, keys, archive, validation)", () => {
     expect(companyTitles).not.toContain("Personal Status");
   });
 
+  it("listMemories supports single-scope and dual-scope filters without unused SQL params", async () => {
+    const company = await authContextFromExternalIds(
+      appPool,
+      "ba_user_company",
+      "ba_org_company",
+    );
+    const personal = await authContextFromExternalIds(
+      appPool,
+      "ba_user_personal",
+      "ba_org_personal",
+    );
+
+    await memoryOps.saveLesson(appPool, company, {
+      scope: "workspace",
+      title: "Company Team Lesson",
+      content: "Use strict TypeScript across packages.",
+      tags: ["ts"],
+      source_agent: "test",
+    });
+
+    const projectOnly = await listMemories(appPool, company, {
+      scopes: ["project"],
+    });
+    expect(projectOnly.memories.map((m) => m.title)).toEqual([
+      "Company Status",
+    ]);
+    expect(projectOnly.memories.every((m) => m.scope === "project")).toBe(true);
+
+    const workspaceOnly = await listMemories(appPool, company, {
+      scopes: ["workspace"],
+    });
+    expect(workspaceOnly.memories.map((m) => m.title)).toEqual([
+      "Company Team Lesson",
+    ]);
+    expect(workspaceOnly.memories.every((m) => m.scope === "workspace")).toBe(
+      true,
+    );
+
+    const userOnly = await listMemories(appPool, company, {
+      scopes: ["user"],
+    });
+    expect(userOnly.memories.map((m) => m.title)).toEqual([
+      "Company User Prefer",
+    ]);
+    expect(userOnly.memories.every((m) => m.scope === "user")).toBe(true);
+
+    const projectAndWorkspace = await listMemories(appPool, company, {
+      scopes: ["project", "workspace"],
+    });
+    expect(projectAndWorkspace.memories.map((m) => m.title).sort()).toEqual([
+      "Company Status",
+      "Company Team Lesson",
+    ]);
+
+    const workspaceAndUser = await listMemories(appPool, company, {
+      scopes: ["workspace", "user"],
+    });
+    expect(workspaceAndUser.memories.map((m) => m.title).sort()).toEqual([
+      "Company Team Lesson",
+      "Company User Prefer",
+    ]);
+
+    // Personal workspace must not see company workspace or user lessons.
+    const personalWorkspaceOnly = await listMemories(appPool, personal, {
+      scopes: ["workspace"],
+    });
+    expect(personalWorkspaceOnly.memories).toEqual([]);
+    const personalUserOnly = await listMemories(appPool, personal, {
+      scopes: ["user"],
+    });
+    expect(personalUserOnly.memories).toEqual([]);
+  });
+
   it("mintApiKey + revokeApiKey hash secrets and never re-expose raw key", async () => {
     const auth = await authContextFromExternalIds(
       appPool,
