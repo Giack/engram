@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pg from "pg";
 import {
   applyMigrations,
+  ensureAppRole,
   listMigrationFiles,
 } from "../scripts/lib/migrate.js";
 import { ADMIN_URL } from "./helpers/db.js";
@@ -100,5 +101,46 @@ describe("migration runner", () => {
       `SELECT count(*)::int AS n FROM migrate_test.items`,
     );
     expect(itemsAfter[0]?.n).toBe(1);
+  });
+
+  it("ensureAppRole creates a non-superuser role safely and is idempotent", async () => {
+    const roleName = "engram_app_migrate_test";
+    await client.query(`DROP ROLE IF EXISTS ${roleName}`);
+    try {
+      const first = await ensureAppRole(
+        client,
+        "p'ass\"with$special",
+        () => {},
+        roleName,
+      );
+      expect(first.created).toBe(true);
+
+      const { rows } = await client.query<{
+        rolsuper: boolean;
+        rolbypassrls: boolean;
+      }>(
+        `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = $1`,
+        [roleName],
+      );
+      expect(rows[0]).toEqual({ rolsuper: false, rolbypassrls: false });
+
+      const second = await ensureAppRole(
+        client,
+        "ignored-on-existing",
+        () => {},
+        roleName,
+      );
+      expect(second.created).toBe(false);
+    } finally {
+      await client.query(
+        `REVOKE ALL ON DATABASE current_database() FROM ${roleName}`.replace(
+          "current_database()",
+          (await client.query<{ db: string }>(`SELECT current_database() AS db`))
+            .rows[0]!.db,
+        ),
+      );
+      await client.query(`REVOKE ALL ON SCHEMA public FROM ${roleName}`);
+      await client.query(`DROP ROLE IF EXISTS ${roleName}`);
+    }
   });
 });

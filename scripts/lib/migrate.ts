@@ -80,6 +80,51 @@ export async function applyMigrations(
   return { applied, skipped };
 }
 
+/**
+ * Ensure the non-superuser `engram_app` RLS role exists and can connect to the
+ * current database. Safe to call repeatedly (only creates role when absent).
+ */
+export async function ensureAppRole(
+  client: MigrateClient,
+  password: string,
+  log: (message: string) => void = () => {},
+  roleName = "engram_app",
+): Promise<{ created: boolean }> {
+  if (!password) {
+    throw new Error("ENGRAM_APP_PASSWORD must be non-empty");
+  }
+  const existing = await client.query<{ exists: number }>(
+    `SELECT 1 AS exists FROM pg_roles WHERE rolname = $1`,
+    [roleName],
+  );
+  let created = false;
+  if (existing.rows.length === 0) {
+    const { rows } = await client.query<{ ddl: string }>(
+      `SELECT format('CREATE ROLE %I LOGIN PASSWORD %L NOSUPERUSER NOBYPASSRLS', $1::text, $2::text) AS ddl`,
+      [roleName, password],
+    );
+    await client.query(rows[0]!.ddl);
+    log(`created role ${roleName}`);
+    created = true;
+  } else {
+    log(`role ${roleName} already exists`);
+  }
+
+  const grantDb = await client.query<{ ddl: string }>(
+    `SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), $1::text) AS ddl`,
+    [roleName],
+  );
+  await client.query(grantDb.rows[0]!.ddl);
+
+  const grantSchema = await client.query<{ ddl: string }>(
+    `SELECT format('GRANT USAGE ON SCHEMA public TO %I', $1::text) AS ddl`,
+    [roleName],
+  );
+  await client.query(grantSchema.rows[0]!.ddl);
+
+  return { created };
+}
+
 /** Default migrations directory relative to repo root (process.cwd()). */
 export function defaultMigrationsDir(cwd: string = process.cwd()): string {
   return join(cwd, "db/migrations");
