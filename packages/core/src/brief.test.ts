@@ -8,6 +8,7 @@ import {
   packBriefWithQuotas,
   rankCandidates,
   rankLessonCandidates,
+  recencyDecayFactor,
   tagOverlapCount,
   type BriefItem,
   type BriefResult,
@@ -28,6 +29,8 @@ function mem(
     source_agent: "test",
     content_hash: "h",
     pinned: partial.pinned ?? false,
+    memory_type: partial.memory_type ?? null,
+    expires_at: partial.expires_at ?? null,
     last_hit_at: partial.last_hit_at ?? null,
     created_at: partial.created_at ?? new Date("2026-01-01"),
     updated_at: partial.updated_at ?? new Date("2026-01-02"),
@@ -403,5 +406,72 @@ describe("applyBriefDetail + formatBriefMarkdown", () => {
 
     expect(markdown.length).toBeLessThan(prettyJson.length * 0.7);
     expect(markdown.length).toBeLessThan(compactJson.length);
+  });
+});
+
+describe("recencyDecayFactor and decay-aware ranking", () => {
+  it("returns 1.0 when fresh, 0.85 at half-life, and approaches 0.70 when old", () => {
+    const now = new Date("2026-06-01T00:00:00Z");
+    const halfLifeAgo = new Date(now.getTime() - 60 * 86_400_000);
+    const veryOld = new Date(now.getTime() - 3650 * 86_400_000);
+
+    expect(recencyDecayFactor(now, null, now)).toBeCloseTo(1.0, 5);
+    expect(recencyDecayFactor(halfLifeAgo, null, now)).toBeCloseTo(0.85, 5);
+    expect(recencyDecayFactor(veryOld, null, now)).toBeCloseTo(0.7, 3);
+    // Fresh last_hit_at keeps an older memory warm
+    expect(recencyDecayFactor(veryOld, now, now)).toBeCloseTo(1.0, 5);
+  });
+
+  it("ranks recently-used lessons ahead of stale ones while keeping pinned first", () => {
+    const now = new Date("2026-06-01T00:00:00Z");
+    const old = new Date(now.getTime() - 180 * 86_400_000);
+    const fresh = new Date(now.getTime() - 1 * 86_400_000);
+
+    const pinnedStale = mem({
+      id: "pin",
+      scope: "workspace",
+      title: "Pinned rule",
+      content: "always first",
+      tags: ["core"],
+      pinned: true,
+      updated_at: old,
+    });
+    const staleMatch = mem({
+      id: "stale",
+      scope: "workspace",
+      title: "Stale lesson",
+      content: "old",
+      tags: ["core"],
+      updated_at: old,
+    });
+    const freshMatch = mem({
+      id: "fresh",
+      scope: "workspace",
+      title: "Fresh lesson",
+      content: "new",
+      tags: ["core"],
+      updated_at: fresh,
+    });
+    const warmedMatch = mem({
+      id: "warmed",
+      scope: "workspace",
+      title: "Warmed lesson",
+      content: "hit recently",
+      tags: ["core"],
+      updated_at: old,
+      last_hit_at: now,
+    });
+
+    const ranked = rankLessonCandidates(
+      [staleMatch, freshMatch, warmedMatch, pinnedStale],
+      { relevanceTags: ["core"], now },
+    );
+
+    expect(ranked.map((r) => r.memory.id)).toEqual([
+      "pin",
+      "warmed",
+      "fresh",
+      "stale",
+    ]);
   });
 });

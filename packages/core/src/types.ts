@@ -6,6 +6,19 @@ export type Plan = z.infer<typeof PlanSchema>;
 export const EmbeddingsModeSchema = z.enum(["none", "zero_retention", "standard"]);
 export type EmbeddingsMode = z.infer<typeof EmbeddingsModeSchema>;
 
+export const SecretScanModeSchema = z.enum(["block", "redact", "off"]);
+export type SecretScanMode = z.infer<typeof SecretScanModeSchema>;
+
+export const MemoryTypeSchema = z.enum([
+  "fact",
+  "decision",
+  "preference",
+  "incident",
+  "handoff",
+  "note",
+]);
+export type MemoryType = z.infer<typeof MemoryTypeSchema>;
+
 export const MemberRoleSchema = z.enum(["owner", "admin", "member"]);
 export type MemberRole = z.infer<typeof MemberRoleSchema>;
 
@@ -35,6 +48,7 @@ export interface Workspace {
   plan: Plan;
   allow_personal_lessons_overlay: boolean;
   embeddings_mode: EmbeddingsMode;
+  secret_scan_mode: SecretScanMode;
   /** Better Auth / OIDC organization id when linked. */
   external_org_id: string | null;
   created_at: Date;
@@ -84,6 +98,8 @@ export interface Memory {
   source_agent: string;
   content_hash: string;
   pinned: boolean;
+  memory_type: MemoryType | null;
+  expires_at: Date | null;
   last_hit_at: Date | null;
   created_at: Date;
   updated_at: Date;
