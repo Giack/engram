@@ -1,7 +1,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { AlertCircle, Layers, Loader2, ShieldAlert, ShieldCheck } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -23,8 +23,34 @@ function ConsentForm(): React.ReactElement {
   const scope = params.get("scope") ?? "read write";
   const scopeList = scope.split(/\s+/).filter(Boolean);
   const redirectUri = params.get("redirect_uri");
+  const [activeWorkspace, setActiveWorkspace] = useState<{
+    name: string;
+    slug: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/workspace")
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (data: { workspace?: { name: string; slug: string } } | null) => {
+          if (active && data?.workspace) {
+            setActiveWorkspace({
+              name: data.workspace.name,
+              slug: data.workspace.slug,
+            });
+          }
+        },
+      )
+      .catch(() => {
+        // Non-fatal: consent still displays requested client/scopes.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function decide(accept: boolean): Promise<void> {
     setPending(true);
@@ -73,6 +99,19 @@ function ConsentForm(): React.ReactElement {
 
         <CardContent className="space-y-4">
           <dl className="space-y-3 rounded-lg border bg-muted/40 p-3.5 text-sm">
+            {activeWorkspace ? (
+              <div className="space-y-1">
+                <dt className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Active workspace
+                </dt>
+                <dd className="flex flex-wrap items-center gap-1.5 text-foreground">
+                  <span className="font-medium">{activeWorkspace.name}</span>
+                  <code className="font-mono text-xs text-muted-foreground">
+                    ({activeWorkspace.slug})
+                  </code>
+                </dd>
+              </div>
+            ) : null}
             <div className="space-y-1">
               <dt className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                 Client ID

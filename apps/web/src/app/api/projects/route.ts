@@ -21,7 +21,7 @@ export async function GET(req: Request): Promise<Response> {
       authContext,
       input,
     );
-    return jsonOk(result);
+    return jsonOk({ ...result, role: authContext.role ?? "member" });
   } catch (err) {
     return jsonError(err);
   }

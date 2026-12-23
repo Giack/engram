@@ -98,6 +98,8 @@ export interface AuthContext {
   workspaceId: string;
   workspaceSlug: string;
   userId: string;
+  /** Workspace membership role when resolved from `workspace_members`. */
+  role?: MemberRole;
   permissions: Permission[];
   allowedProjectIds: string[] | null;
   allowUserLessonsRead: boolean;

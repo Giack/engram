@@ -1,21 +1,31 @@
 import { randomBytes } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { assertProjectAllowed, requirePermission } from "./auth.js";
+import {
+  ADMIN_ROLES,
+  assertProjectAllowed,
+  isWorkspaceAdmin,
+  requirePermission,
+  requireWorkspaceRole,
+} from "./auth.js";
 import {
   ListMemoriesInputSchema,
   MintApiKeyInputSchema,
   ProjectArchiveInputSchema,
   ProvisionTenantInputSchema,
+  RemoveWorkspaceMembershipInputSchema,
   RevokeApiKeyInputSchema,
   SetMemoryPinnedInputSchema,
+  SyncWorkspaceMembershipInputSchema,
   UpdateMemoryInputSchema,
   UpdateWorkspaceInputSchema,
   type ListMemoriesInput,
   type MintApiKeyInput,
   type ProjectArchiveInput,
   type ProvisionTenantInput,
+  type RemoveWorkspaceMembershipInput,
   type RevokeApiKeyInput,
   type SetMemoryPinnedInput,
+  type SyncWorkspaceMembershipInput,
   type UpdateMemoryInput,
   type UpdateWorkspaceInput,
 } from "./dashboard-schemas.js";
@@ -32,12 +42,15 @@ import {
   EngramError,
   type AuthContext,
   type EmbeddingsMode,
+  type MemberRole,
   type Memory,
   type Workspace,
 } from "./types.js";
 
 export interface ApiKeySummary {
   id: string;
+  user_id: string;
+  owner_email: string | null;
   name: string;
   key_prefix: string;
   permissions: string[];
@@ -69,6 +82,8 @@ export interface MemoryListItem extends Memory {
 function mapApiKey(row: Record<string, unknown>): ApiKeySummary {
   return {
     id: String(row.id),
+    user_id: String(row.user_id),
+    owner_email: (row.owner_email as string | null) ?? null,
     name: String(row.name),
     key_prefix: String(row.key_prefix),
     permissions: (row.permissions as string[]) ?? [],
@@ -124,7 +139,7 @@ export async function authContextFromExternalIds(
     workspace_id: string;
     workspace_slug: string;
     allow_personal_lessons_overlay: boolean;
-    is_member: boolean;
+    member_role: string | null;
   }>(
     `
     SELECT
@@ -132,14 +147,11 @@ export async function authContextFromExternalIds(
       w.id AS workspace_id,
       w.slug AS workspace_slug,
       w.allow_personal_lessons_overlay,
-      EXISTS (
-        SELECT 1
-        FROM workspace_members m
-        WHERE m.workspace_id = w.id
-          AND m.user_id = u.id
-      ) AS is_member
+      m.role AS member_role
     FROM users u
     CROSS JOIN workspaces w
+    LEFT JOIN workspace_members m
+      ON m.workspace_id = w.id AND m.user_id = u.id
     WHERE u.external_auth_id = $1
       AND w.external_org_id = $2
     LIMIT 1
@@ -154,7 +166,7 @@ export async function authContextFromExternalIds(
       401,
     );
   }
-  if (!row.is_member) {
+  if (!row.member_role) {
     throw new EngramError(
       "forbidden",
       "User is not a member of this workspace",
@@ -170,6 +182,7 @@ export async function authContextFromExternalIds(
     workspaceId: row.workspace_id,
     workspaceSlug: row.workspace_slug,
     userId: row.user_id,
+    role: row.member_role as MemberRole,
     permissions,
     allowedProjectIds: null,
     allowUserLessonsRead:
@@ -179,18 +192,16 @@ export async function authContextFromExternalIds(
   };
 }
 
-/**
- * Idempotent Engram user + workspace + membership for a Better Auth
- * user/organization pair. Safe to call on every session resolve.
- * Prefer lookup by external_* ids; slug is only used on first insert.
- */
-export async function provisionEngramTenant(
+async function ensureUserAndWorkspace(
   db: Pool | PoolClient,
-  rawInput: unknown,
+  input: {
+    external_auth_id: string;
+    email: string;
+    external_org_id: string;
+    workspace_slug: string;
+    workspace_name: string;
+  },
 ): Promise<{ userId: string; workspaceId: string }> {
-  const input: ProvisionTenantInput =
-    ProvisionTenantInputSchema.parse(rawInput);
-
   const byExtUser = await db.query<{ id: string }>(
     `SELECT id FROM users WHERE external_auth_id = $1 LIMIT 1`,
     [input.external_auth_id],
@@ -283,16 +294,109 @@ export async function provisionEngramTenant(
     );
   }
 
+  return { userId, workspaceId };
+}
+
+/**
+ * Idempotent Engram user + workspace + membership for a Better Auth
+ * user/organization pair. Safe to call on every session resolve.
+ * Prefer lookup by external_* ids; slug is only used on first insert.
+ */
+export async function provisionEngramTenant(
+  db: Pool | PoolClient,
+  rawInput: unknown,
+): Promise<{ userId: string; workspaceId: string }> {
+  const input: ProvisionTenantInput =
+    ProvisionTenantInputSchema.parse(rawInput);
+  const { userId, workspaceId } = await ensureUserAndWorkspace(db, input);
+
   await db.query(
     `
     INSERT INTO workspace_members (workspace_id, user_id, role)
-    VALUES ($1, $2, 'owner')
+    VALUES ($1, $2, $3)
     ON CONFLICT (workspace_id, user_id) DO NOTHING
     `,
-    [workspaceId, userId],
+    [workspaceId, userId, input.role],
   );
 
   return { userId, workspaceId };
+}
+
+/**
+ * Upsert Engram user + workspace + authoritative role from Better Auth
+ * organization membership. Updates existing role on conflict.
+ */
+export async function syncWorkspaceMembership(
+  db: Pool | PoolClient,
+  rawInput: unknown,
+): Promise<{ userId: string; workspaceId: string; role: MemberRole }> {
+  const input: SyncWorkspaceMembershipInput =
+    SyncWorkspaceMembershipInputSchema.parse(rawInput);
+  const { userId, workspaceId } = await ensureUserAndWorkspace(db, input);
+
+  await db.query(
+    `
+    INSERT INTO workspace_members (workspace_id, user_id, role)
+    VALUES ($1, $2, $3)
+    ON CONFLICT (workspace_id, user_id) DO UPDATE
+      SET role = EXCLUDED.role
+    `,
+    [workspaceId, userId, input.role],
+  );
+
+  return { userId, workspaceId, role: input.role };
+}
+
+/**
+ * Remove a member from an Engram workspace and optionally revoke all of their
+ * active API keys for that workspace (leaves other workspaces untouched).
+ */
+export async function removeWorkspaceMembership(
+  db: Pool | PoolClient,
+  rawInput: unknown,
+): Promise<{ removed: boolean; revokedKeysCount: number }> {
+  const input: RemoveWorkspaceMembershipInput =
+    RemoveWorkspaceMembershipInputSchema.parse(rawInput);
+
+  const userRes = await db.query<{ id: string }>(
+    `SELECT id FROM users WHERE external_auth_id = $1 LIMIT 1`,
+    [input.external_auth_id],
+  );
+  const wsRes = await db.query<{ id: string }>(
+    `SELECT id FROM workspaces WHERE external_org_id = $1 LIMIT 1`,
+    [input.external_org_id],
+  );
+
+  const userId = userRes.rows[0]?.id;
+  const workspaceId = wsRes.rows[0]?.id;
+  if (!userId || !workspaceId) {
+    return { removed: false, revokedKeysCount: 0 };
+  }
+
+  const delRes = await db.query(
+    `DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`,
+    [workspaceId, userId],
+  );
+
+  let revokedKeysCount = 0;
+  if (input.revoke_api_keys) {
+    const revokeRes = await db.query(
+      `
+      UPDATE api_keys
+      SET revoked_at = coalesce(revoked_at, now())
+      WHERE workspace_id = $1
+        AND user_id = $2
+        AND revoked_at IS NULL
+      `,
+      [workspaceId, userId],
+    );
+    revokedKeysCount = revokeRes.rowCount ?? 0;
+  }
+
+  return {
+    removed: (delRes.rowCount ?? 0) > 0,
+    revokedKeysCount,
+  };
 }
 
 export async function projectSetArchived(
@@ -301,6 +405,7 @@ export async function projectSetArchived(
   rawInput: unknown,
 ): Promise<{ project: ProjectSummary }> {
   requirePermission(auth, "write");
+  requireWorkspaceRole(auth, ADMIN_ROLES, "archive or restore projects");
   const input: ProjectArchiveInput = ProjectArchiveInputSchema.parse(rawInput);
 
   return withTenantTx(pool, auth, async (client) => {
@@ -578,18 +683,34 @@ export async function listApiKeys(
   requirePermission(auth, "read");
 
   return withTenantTx(pool, auth, async (client) => {
-    // api_keys has no RLS — always filter by workspace_id inside tenant tx.
+    // api_keys has no RLS — always filter by workspace_id (and user_id for non-admins) inside tenant tx.
+    const admin = isWorkspaceAdmin(auth.role);
     const res = await client.query(
-      `
-      SELECT
-        id, name, key_prefix, permissions, allowed_project_ids,
-        allow_user_lessons_read, allow_user_lessons_write,
-        created_at, last_used_at, revoked_at, expires_at
-      FROM api_keys
-      WHERE workspace_id = $1
-      ORDER BY created_at DESC
-      `,
-      [auth.workspaceId],
+      admin
+        ? `
+          SELECT
+            k.id, k.user_id, u.email AS owner_email, k.name, k.key_prefix,
+            k.permissions, k.allowed_project_ids,
+            k.allow_user_lessons_read, k.allow_user_lessons_write,
+            k.created_at, k.last_used_at, k.revoked_at, k.expires_at
+          FROM api_keys k
+          LEFT JOIN users u ON u.id = k.user_id
+          WHERE k.workspace_id = $1
+          ORDER BY k.created_at DESC
+          `
+        : `
+          SELECT
+            k.id, k.user_id, u.email AS owner_email, k.name, k.key_prefix,
+            k.permissions, k.allowed_project_ids,
+            k.allow_user_lessons_read, k.allow_user_lessons_write,
+            k.created_at, k.last_used_at, k.revoked_at, k.expires_at
+          FROM api_keys k
+          LEFT JOIN users u ON u.id = k.user_id
+          WHERE k.workspace_id = $1
+            AND k.user_id = $2
+          ORDER BY k.created_at DESC
+          `,
+      admin ? [auth.workspaceId] : [auth.workspaceId, auth.userId],
     );
     await meterRead(client, auth.workspaceId, 0);
     return {
@@ -617,7 +738,7 @@ export async function mintApiKey(
         allowed_project_ids, allow_user_lessons_read, allow_user_lessons_write
       ) VALUES ($1, $2, $3, $4, $5, $6::text[], $7::uuid[], $8, $9)
       RETURNING
-        id, name, key_prefix, permissions, allowed_project_ids,
+        id, user_id, name, key_prefix, permissions, allowed_project_ids,
         allow_user_lessons_read, allow_user_lessons_write,
         created_at, last_used_at, revoked_at, expires_at
       `,
@@ -633,9 +754,17 @@ export async function mintApiKey(
         input.allow_user_lessons_write,
       ],
     );
+    const ownerRes = await client.query<{ email: string }>(
+      `SELECT email FROM users WHERE id = $1 LIMIT 1`,
+      [auth.userId],
+    );
     await meterWrite(client, auth.workspaceId);
+    const row = {
+      ...(res.rows[0] as Record<string, unknown>),
+      owner_email: ownerRes.rows[0]?.email ?? null,
+    };
     return {
-      api_key: mapApiKey(res.rows[0] as Record<string, unknown>),
+      api_key: mapApiKey(row),
       secret,
     };
   });
@@ -650,13 +779,29 @@ export async function revokeApiKey(
   const input: RevokeApiKeyInput = RevokeApiKeyInputSchema.parse(rawInput);
 
   return withTenantTx(pool, auth, async (client) => {
+    const existingRes = await client.query<{ id: string; user_id: string }>(
+      `SELECT id, user_id FROM api_keys WHERE id = $1 AND workspace_id = $2 LIMIT 1`,
+      [input.api_key_id, auth.workspaceId],
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      throw new EngramError("not_found", "API key not found", 404);
+    }
+    if (!isWorkspaceAdmin(auth.role) && existing.user_id !== auth.userId) {
+      throw new EngramError(
+        "forbidden",
+        "Only workspace owners/admins or the key owner can revoke this API key",
+        403,
+      );
+    }
+
     const res = await client.query(
       `
       UPDATE api_keys SET
         revoked_at = coalesce(revoked_at, now())
       WHERE id = $1 AND workspace_id = $2
       RETURNING
-        id, name, key_prefix, permissions, allowed_project_ids,
+        id, user_id, name, key_prefix, permissions, allowed_project_ids,
         allow_user_lessons_read, allow_user_lessons_write,
         created_at, last_used_at, revoked_at, expires_at
       `,
@@ -665,8 +810,16 @@ export async function revokeApiKey(
     if (!res.rows[0]) {
       throw new EngramError("not_found", "API key not found", 404);
     }
+    const ownerRes = await client.query<{ email: string }>(
+      `SELECT email FROM users WHERE id = $1 LIMIT 1`,
+      [existing.user_id],
+    );
     await meterWrite(client, auth.workspaceId);
-    return { api_key: mapApiKey(res.rows[0] as Record<string, unknown>) };
+    const row = {
+      ...(res.rows[0] as Record<string, unknown>),
+      owner_email: ownerRes.rows[0]?.email ?? null,
+    };
+    return { api_key: mapApiKey(row) };
   });
 }
 
@@ -704,6 +857,7 @@ export async function updateWorkspace(
   rawInput: unknown,
 ): Promise<{ workspace: WorkspaceSummary }> {
   requirePermission(auth, "write");
+  requireWorkspaceRole(auth, ADMIN_ROLES, "update workspace settings");
   const input: UpdateWorkspaceInput =
     UpdateWorkspaceInputSchema.parse(rawInput);
 
@@ -711,13 +865,18 @@ export async function updateWorkspace(
     const res = await client.query(
       `
       UPDATE workspaces SET
-        embeddings_mode = $2
+        embeddings_mode = COALESCE($2, embeddings_mode),
+        allow_personal_lessons_overlay = COALESCE($3, allow_personal_lessons_overlay)
       WHERE id = $1
       RETURNING
         id, slug, name, plan, embeddings_mode,
         allow_personal_lessons_overlay, external_org_id, created_at
       `,
-      [auth.workspaceId, input.embeddings_mode],
+      [
+        auth.workspaceId,
+        input.embeddings_mode ?? null,
+        input.allow_personal_lessons_overlay ?? null,
+      ],
     );
     if (!res.rows[0]) {
       throw new EngramError("not_found", "Workspace not found", 404);

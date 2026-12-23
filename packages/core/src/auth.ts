@@ -10,6 +10,7 @@ import {
 import {
   EngramError,
   type AuthContext,
+  type MemberRole,
   type Permission,
 } from "./types.js";
 
@@ -18,6 +19,7 @@ interface AuthLookupRow {
   workspace_id: string;
   workspace_slug: string;
   user_id: string;
+  member_role: string | null;
   permissions: string[];
   allowed_project_ids: string[] | null;
   allow_user_lessons_read: boolean;
@@ -33,6 +35,7 @@ interface OauthLookupRow {
   workspace_id: string;
   workspace_slug: string;
   allow_personal_lessons_overlay: boolean;
+  member_role: string | null;
   is_member: boolean;
 }
 
@@ -42,6 +45,7 @@ const AUTH_SQL = `
     k.workspace_id,
     w.slug AS workspace_slug,
     k.user_id,
+    m.role AS member_role,
     k.permissions,
     k.allowed_project_ids,
     k.allow_user_lessons_read,
@@ -52,6 +56,8 @@ const AUTH_SQL = `
     w.allow_personal_lessons_overlay
   FROM api_keys k
   JOIN workspaces w ON w.id = k.workspace_id
+  LEFT JOIN workspace_members m
+    ON m.workspace_id = k.workspace_id AND m.user_id = k.user_id
   WHERE k.key_hash = $1
   LIMIT 1
 `;
@@ -62,14 +68,12 @@ const OAUTH_LOOKUP_SQL = `
     w.id AS workspace_id,
     w.slug AS workspace_slug,
     w.allow_personal_lessons_overlay,
-    EXISTS (
-      SELECT 1
-      FROM workspace_members m
-      WHERE m.workspace_id = w.id
-        AND m.user_id = u.id
-    ) AS is_member
+    m.role AS member_role,
+    (m.user_id IS NOT NULL) AS is_member
   FROM users u
   CROSS JOIN workspaces w
+  LEFT JOIN workspace_members m
+    ON m.workspace_id = w.id AND m.user_id = u.id
   WHERE u.external_auth_id = $1
     AND w.external_org_id = $2
   LIMIT 1
@@ -124,6 +128,7 @@ async function authenticateApiKey(
     workspaceId: row.workspace_id,
     workspaceSlug: row.workspace_slug,
     userId: row.user_id,
+    role: (row.member_role as MemberRole | null) ?? undefined,
     permissions,
     allowedProjectIds: row.allowed_project_ids,
     allowUserLessonsRead:
@@ -190,6 +195,7 @@ async function authenticateOauthJwt(
     workspaceId: row.workspace_id,
     workspaceSlug: row.workspace_slug,
     userId: row.user_id,
+    role: (row.member_role as MemberRole | null) ?? undefined,
     permissions,
     allowedProjectIds: null,
     allowUserLessonsRead:
@@ -243,4 +249,37 @@ export function assertProjectAllowed(
       403,
     );
   }
+}
+
+export const ADMIN_ROLES: readonly MemberRole[] = ["owner", "admin"];
+
+export function isWorkspaceAdmin(role: MemberRole | null | undefined): boolean {
+  return role === "owner" || role === "admin";
+}
+
+export function requireWorkspaceRole(
+  auth: AuthContext,
+  allowed: readonly MemberRole[],
+  action = "perform this action",
+): MemberRole {
+  if (!auth.role || !allowed.includes(auth.role)) {
+    throw new EngramError(
+      "forbidden",
+      `Insufficient workspace role to ${action} (requires ${allowed.join(" or ")})`,
+      403,
+    );
+  }
+  return auth.role;
+}
+
+/** Normalize Better Auth comma-separated role strings into the highest Engram role. */
+export function normalizeMemberRole(raw: string | null | undefined): MemberRole {
+  if (!raw) return "member";
+  const roles = raw
+    .split(",")
+    .map((r) => r.trim().toLowerCase())
+    .filter(Boolean);
+  if (roles.includes("owner")) return "owner";
+  if (roles.includes("admin")) return "admin";
+  return "member";
 }
