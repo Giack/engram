@@ -2,7 +2,8 @@
 
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
-import { AlertCircle, Layers, Loader2, ShieldAlert, ShieldCheck } from "lucide-react";
+import { AlertCircle, Loader2, ShieldAlert, ShieldCheck } from "lucide-react";
+import { EngramLogoBadge } from "@/components/engram-logo";
 import { authClient } from "@/lib/auth-client";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -76,9 +77,7 @@ function ConsentForm(): React.ReactElement {
         <CardHeader className="space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                <Layers className="size-4" />
-              </div>
+              <EngramLogoBadge />
               <span className="text-sm font-semibold tracking-tight">
                 ENGRAM
               </span>

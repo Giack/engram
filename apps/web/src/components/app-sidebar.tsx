@@ -9,7 +9,6 @@ import {
   ChevronsUpDown,
   FolderKanban,
   KeyRound,
-  Layers,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -19,6 +18,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { authClient } from "@/lib/auth-client";
+import { EngramLogoBadge } from "@/components/engram-logo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -207,9 +207,7 @@ export function AppSidebar({
                     />
                   }
                 >
-                  <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                    <Layers className="size-4" />
-                  </div>
+                  <EngramLogoBadge />
                   <div className="grid flex-1 text-left text-sm leading-tight">
                     <span className="truncate font-semibold tracking-tight">
                       {workspace.name}

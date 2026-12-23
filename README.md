@@ -1,6 +1,14 @@
-# Engram
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/engram-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/engram-logo-light.svg" />
+    <img alt="Engram" src="assets/brand/engram-logo-light.svg" width="220" height="56" />
+  </picture>
+</p>
 
-**Multi-tenant shared memory for coding agents** — over Streamable HTTP MCP, with a Next.js Web Dashboard, OAuth 2.1 authorization server, and hard PostgreSQL `FORCE ROW LEVEL SECURITY`.
+<p align="center">
+  <strong>Multi-tenant shared memory for coding agents</strong> — over Streamable HTTP MCP, with a Next.js Web Dashboard, OAuth 2.1 authorization server, and hard PostgreSQL <code>FORCE ROW LEVEL SECURITY</code>.
+</p>
 
 Give Claude Code, Codex, Grok Build, Cursor, Antigravity, GitHub Copilot, and any MCP client one durable, token-efficient memory layer shared across tools and teammates while keeping personal preferences private.
 

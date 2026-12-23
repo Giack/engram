@@ -19,9 +19,33 @@ const ibmPlexMono = IBM_Plex_Mono({
   display: "swap",
 });
 
+const appUrl =
+  process.env["NEXT_PUBLIC_APP_URL"]?.trim() ||
+  process.env["BETTER_AUTH_URL"]?.trim() ||
+  "http://localhost:3000";
+
 export const metadata: Metadata = {
+  metadataBase: new URL(appUrl),
   title: "Engram",
-  description: "Engram shared memory dashboard",
+  description: "Multi-tenant shared memory for coding agents",
+  openGraph: {
+    title: "Engram",
+    description: "Multi-tenant shared memory for coding agents",
+    images: [
+      {
+        url: "/og-image.png",
+        width: 1280,
+        height: 640,
+        alt: "Engram — Multi-tenant shared memory for coding agents",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Engram",
+    description: "Multi-tenant shared memory for coding agents",
+    images: ["/og-image.png"],
+  },
 };
 
 export default function RootLayout({

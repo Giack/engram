@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { FormEvent, useState } from "react";
-import { AlertCircle, Layers, Loader2, ShieldCheck } from "lucide-react";
+import { AlertCircle, Loader2, ShieldCheck } from "lucide-react";
+import { EngramLogoBadge } from "@/components/engram-logo";
 import { authClient } from "@/lib/auth-client";
 import { safeNextPath } from "@/lib/safe-redirect";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -83,9 +84,7 @@ export function SignUpForm({
         <CardHeader className="space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                <Layers className="size-4" />
-              </div>
+              <EngramLogoBadge />
               <span className="text-sm font-semibold tracking-tight">
                 ENGRAM
               </span>

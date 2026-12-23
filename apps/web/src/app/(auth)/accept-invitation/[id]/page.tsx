@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { AlertCircle, Layers, Loader2, LogOut, MailCheck } from "lucide-react";
+import { AlertCircle, Loader2, LogOut, MailCheck } from "lucide-react";
+import { EngramLogoBadge } from "@/components/engram-logo";
 import { toast } from "sonner";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -114,9 +115,7 @@ export default function AcceptInvitationPage(): React.ReactElement {
         <CardHeader className="space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                <Layers className="size-4" />
-              </div>
+              <EngramLogoBadge />
               <span className="text-sm font-semibold tracking-tight">
                 ENGRAM
               </span>
