@@ -51,6 +51,8 @@ import {
 
 interface ApiKey {
   id: string;
+  user_id: string;
+  owner_email: string | null;
   name: string;
   key_prefix: string;
   permissions: string[];
@@ -71,6 +73,8 @@ interface ProjectOption {
 export default function ApiKeysPage(): React.ReactElement {
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
+  const [role, setRole] = useState<"owner" | "admin" | "member">("member");
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -96,6 +100,8 @@ export default function ApiKeysPage(): React.ReactElement {
       ]);
       const data = (await keysRes.json()) as {
         api_keys?: ApiKey[];
+        role?: "owner" | "admin" | "member";
+        current_user_id?: string;
         error?: { message: string };
       };
       if (!keysRes.ok) {
@@ -105,6 +111,8 @@ export default function ApiKeysPage(): React.ReactElement {
         return;
       }
       setKeys(data.api_keys ?? []);
+      if (data.role) setRole(data.role);
+      if (data.current_user_id) setCurrentUserId(data.current_user_id);
       setError(null);
       if (projRes.ok) {
         const pData = (await projRes.json()) as { projects?: ProjectOption[] };
@@ -197,6 +205,8 @@ export default function ApiKeysPage(): React.ReactElement {
     }
   }
 
+  const isAdmin = role === "owner" || role === "admin";
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -204,7 +214,10 @@ export default function ApiKeysPage(): React.ReactElement {
           <h1 className="text-2xl font-semibold tracking-tight">API keys</h1>
           <p className="text-sm text-muted-foreground">
             Mint scoped <code className="font-mono text-xs">sk_…</code> secrets
-            (shown once). Stored as SHA-256 hashes only.
+            (shown once). Stored as SHA-256 hashes only.{" "}
+            {isAdmin
+              ? "Showing all workspace keys."
+              : "Showing your API keys for this workspace."}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -258,6 +271,7 @@ export default function ApiKeysPage(): React.ReactElement {
               <TableHeader>
                 <TableRow>
                   <TableHead>Name</TableHead>
+                  {isAdmin ? <TableHead>Owner</TableHead> : null}
                   <TableHead>Prefix</TableHead>
                   <TableHead>Permissions</TableHead>
                   <TableHead>Scope</TableHead>
@@ -267,83 +281,102 @@ export default function ApiKeysPage(): React.ReactElement {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {keys.map((k) => (
-                  <TableRow key={k.id}>
-                    <TableCell className="font-medium">{k.name}</TableCell>
-                    <TableCell>
-                      <code className="font-mono text-xs text-muted-foreground">
-                        {k.key_prefix}…
-                      </code>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap gap-1">
-                        {k.permissions.map((perm) => (
-                          <Badge
-                            key={perm}
-                            variant="secondary"
-                            className="font-mono text-[11px]"
-                          >
-                            {perm}
-                          </Badge>
-                        ))}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-col gap-1 text-xs">
-                        <span className="text-foreground">
-                          {k.allowed_project_ids === null
-                            ? "All projects"
-                            : `${k.allowed_project_ids.length} project${k.allowed_project_ids.length === 1 ? "" : "s"}`}
-                        </span>
-                        <span className="text-[11px] text-muted-foreground">
-                          user lessons:{" "}
-                          {k.allow_user_lessons_read
-                            ? k.allow_user_lessons_write
-                              ? "rw"
-                              : "r"
-                            : k.allow_user_lessons_write
-                              ? "w"
-                              : "off"}
-                        </span>
-                      </div>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
-                      {k.last_used_at
-                        ? new Date(k.last_used_at).toLocaleString()
-                        : "Never"}
-                    </TableCell>
-                    <TableCell>
-                      {k.revoked_at ? (
-                        <Badge
-                          variant="outline"
-                          className="border-amber-500/30 text-amber-600 dark:text-amber-400"
-                        >
-                          revoked
-                        </Badge>
-                      ) : (
-                        <Badge
-                          variant="outline"
-                          className="border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
-                        >
-                          active
-                        </Badge>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {!k.revoked_at ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                          onClick={() => setRevokeTarget(k)}
-                        >
-                          <Trash2 className="size-3.5" />
-                          Revoke
-                        </Button>
+                {keys.map((k) => {
+                  const isOwn =
+                    currentUserId !== null && k.user_id === currentUserId;
+                  const canRevoke = !k.revoked_at && (isAdmin || isOwn);
+                  return (
+                    <TableRow key={k.id}>
+                      <TableCell className="font-medium">{k.name}</TableCell>
+                      {isAdmin ? (
+                        <TableCell className="text-xs text-muted-foreground">
+                          <div className="flex items-center gap-1.5">
+                            <span className="max-w-[180px] truncate">
+                              {k.owner_email ?? "—"}
+                            </span>
+                            {isOwn ? (
+                              <Badge variant="secondary" className="text-[10px]">
+                                you
+                              </Badge>
+                            ) : null}
+                          </div>
+                        </TableCell>
                       ) : null}
-                    </TableCell>
-                  </TableRow>
-                ))}
+                      <TableCell>
+                        <code className="font-mono text-xs text-muted-foreground">
+                          {k.key_prefix}…
+                        </code>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap gap-1">
+                          {k.permissions.map((perm) => (
+                            <Badge
+                              key={perm}
+                              variant="secondary"
+                              className="font-mono text-[11px]"
+                            >
+                              {perm}
+                            </Badge>
+                          ))}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-col gap-1 text-xs">
+                          <span className="text-foreground">
+                            {k.allowed_project_ids === null
+                              ? "All projects"
+                              : `${k.allowed_project_ids.length} project${k.allowed_project_ids.length === 1 ? "" : "s"}`}
+                          </span>
+                          <span className="text-[11px] text-muted-foreground">
+                            user lessons:{" "}
+                            {k.allow_user_lessons_read
+                              ? k.allow_user_lessons_write
+                                ? "rw"
+                                : "r"
+                              : k.allow_user_lessons_write
+                                ? "w"
+                                : "off"}
+                          </span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+                        {k.last_used_at
+                          ? new Date(k.last_used_at).toLocaleString()
+                          : "Never"}
+                      </TableCell>
+                      <TableCell>
+                        {k.revoked_at ? (
+                          <Badge
+                            variant="outline"
+                            className="border-amber-500/30 text-amber-600 dark:text-amber-400"
+                          >
+                            revoked
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant="outline"
+                            className="border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
+                          >
+                            active
+                          </Badge>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {canRevoke ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            onClick={() => setRevokeTarget(k)}
+                          >
+                            <Trash2 className="size-3.5" />
+                            Revoke
+                          </Button>
+                        ) : null}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           )}

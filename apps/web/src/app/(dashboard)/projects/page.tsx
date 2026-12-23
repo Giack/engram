@@ -67,6 +67,7 @@ function repoHref(repoUrl: string): string {
 
 export default function ProjectsPage(): React.ReactElement {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [role, setRole] = useState<"owner" | "admin" | "member">("member");
   const [loading, setLoading] = useState(true);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [search, setSearch] = useState("");
@@ -91,6 +92,7 @@ export default function ProjectsPage(): React.ReactElement {
       );
       const data = (await res.json()) as {
         projects?: Project[];
+        role?: "owner" | "admin" | "member";
         error?: { message: string };
       };
       if (!res.ok) {
@@ -100,6 +102,7 @@ export default function ProjectsPage(): React.ReactElement {
         return;
       }
       setProjects(data.projects ?? []);
+      if (data.role) setRole(data.role);
       setError(null);
     } catch {
       const msg = "Network error while loading projects";
@@ -226,13 +229,17 @@ export default function ProjectsPage(): React.ReactElement {
     }
   }
 
+  const canArchive = role === "owner" || role === "admin";
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1">
           <h1 className="text-2xl font-semibold tracking-tight">Projects</h1>
           <p className="text-sm text-muted-foreground">
-            Create, edit, and soft-archive workspace projects.
+            {canArchive
+              ? "Create, edit, and soft-archive workspace projects."
+              : "Create and edit workspace projects. Only owners and admins can archive or restore projects."}
           </p>
         </div>
         <Button onClick={openCreate}>
@@ -400,27 +407,29 @@ export default function ProjectsPage(): React.ReactElement {
                         >
                           <Pencil className="size-3.5" />
                         </Button>
-                        {p.archived_at ? (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => void setArchived(p, false)}
-                            disabled={archiving}
-                          >
-                            <ArchiveRestore className="size-3.5" />
-                            Restore
-                          </Button>
-                        ) : (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                            onClick={() => setArchiveTarget(p)}
-                          >
-                            <Archive className="size-3.5" />
-                            Archive
-                          </Button>
-                        )}
+                        {canArchive ? (
+                          p.archived_at ? (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void setArchived(p, false)}
+                              disabled={archiving}
+                            >
+                              <ArchiveRestore className="size-3.5" />
+                              Restore
+                            </Button>
+                          ) : (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                              onClick={() => setArchiveTarget(p)}
+                            >
+                              <Archive className="size-3.5" />
+                              Archive
+                            </Button>
+                          )
+                        ) : null}
                       </div>
                     </TableCell>
                   </TableRow>

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { AlertCircle, Layers, Loader2, ShieldCheck } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
+import { safeNextPath } from "@/lib/safe-redirect";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -36,7 +37,7 @@ export function SignInForm({
 }): React.ReactElement {
   const router = useRouter();
   const params = useSearchParams();
-  const next = params.get("next") || "/dashboard";
+  const next = safeNextPath(params.get("next"));
   const oauthFlow = hasOauthAuthorizeQuery(params);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -148,7 +149,13 @@ export function SignInForm({
               No account?{" "}
               <Link
                 className="font-medium text-foreground underline-offset-4 hover:underline"
-                href={oauthFlow ? `/sign-up?${params.toString()}` : "/sign-up"}
+                href={
+                  oauthFlow
+                    ? `/sign-up?${params.toString()}`
+                    : params.get("next")
+                      ? `/sign-up?next=${encodeURIComponent(next)}`
+                      : "/sign-up"
+                }
               >
                 Create one
               </Link>

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { AlertCircle, Layers, Loader2, ShieldCheck } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
+import { safeNextPath } from "@/lib/safe-redirect";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -35,6 +36,7 @@ export function SignUpForm({
 }): React.ReactElement {
   const router = useRouter();
   const params = useSearchParams();
+  const next = safeNextPath(params.get("next"));
   const oauthFlow = hasOauthAuthorizeQuery(params);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -61,11 +63,15 @@ export function SignUpForm({
       router.refresh();
       return;
     }
-    router.push("/dashboard");
+    router.push(next);
     router.refresh();
   }
 
-  const signInHref = oauthFlow ? `/sign-in?${params.toString()}` : "/sign-in";
+  const signInHref = oauthFlow
+    ? `/sign-in?${params.toString()}`
+    : params.get("next")
+      ? `/sign-in?next=${encodeURIComponent(next)}`
+      : "/sign-in";
 
   return (
     <div className="relative flex min-h-screen flex-col items-center justify-center bg-background p-4">

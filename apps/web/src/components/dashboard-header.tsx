@@ -10,6 +10,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/projects": "Projects",
   "/memories": "Memories",
   "/api-keys": "API keys",
+  "/members": "Members",
   "/settings": "Settings",
 };
 

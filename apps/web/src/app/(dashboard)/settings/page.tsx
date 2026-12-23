@@ -16,8 +16,10 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
 
 type EmbeddingsMode = "none" | "zero_retention" | "standard";
+type Role = "owner" | "admin" | "member";
 
 interface Workspace {
   id: string;
@@ -57,8 +59,10 @@ const EMBEDDING_OPTIONS: {
 
 export default function SettingsPage(): React.ReactElement {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [role, setRole] = useState<Role>("member");
   const [embeddingsMode, setEmbeddingsMode] =
     useState<EmbeddingsMode>("standard");
+  const [overlayEnabled, setOverlayEnabled] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,6 +73,7 @@ export default function SettingsPage(): React.ReactElement {
       const res = await fetch("/api/workspace");
       const data = (await res.json()) as {
         workspace?: Workspace;
+        role?: Role;
         error?: { message: string };
       };
       if (!res.ok) {
@@ -80,6 +85,10 @@ export default function SettingsPage(): React.ReactElement {
       if (data.workspace) {
         setWorkspace(data.workspace);
         setEmbeddingsMode(data.workspace.embeddings_mode);
+        setOverlayEnabled(data.workspace.allow_personal_lessons_overlay);
+      }
+      if (data.role) {
+        setRole(data.role);
       }
       setError(null);
     } catch {
@@ -102,10 +111,14 @@ export default function SettingsPage(): React.ReactElement {
       const res = await fetch("/api/workspace", {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ embeddings_mode: embeddingsMode }),
+        body: JSON.stringify({
+          embeddings_mode: embeddingsMode,
+          allow_personal_lessons_overlay: overlayEnabled,
+        }),
       });
       const data = (await res.json()) as {
         workspace?: Workspace;
+        role?: Role;
         error?: { message: string };
       };
       if (!res.ok) {
@@ -117,6 +130,10 @@ export default function SettingsPage(): React.ReactElement {
       if (data.workspace) {
         setWorkspace(data.workspace);
         setEmbeddingsMode(data.workspace.embeddings_mode);
+        setOverlayEnabled(data.workspace.allow_personal_lessons_overlay);
+      }
+      if (data.role) {
+        setRole(data.role);
       }
       setError(null);
       toast.success("Workspace settings updated");
@@ -156,19 +173,35 @@ export default function SettingsPage(): React.ReactElement {
     );
   }
 
-  const unchanged = embeddingsMode === workspace.embeddings_mode;
+  const canEdit = role === "owner" || role === "admin";
+  const unchanged =
+    embeddingsMode === workspace.embeddings_mode &&
+    overlayEnabled === workspace.allow_personal_lessons_overlay;
 
   return (
     <div className="space-y-6">
       <div className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight">
-          Workspace settings
-        </h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-2xl font-semibold tracking-tight">
+            Workspace settings
+          </h1>
+          <Badge variant="outline">{role}</Badge>
+        </div>
         <p className="text-sm text-muted-foreground">
           {workspace.name} ·{" "}
           <span className="font-mono text-xs">{workspace.slug}</span>
         </p>
       </div>
+
+      {!canEdit ? (
+        <Alert>
+          <AlertCircle className="size-4" />
+          <AlertDescription>
+            Read-only view. Only workspace owners and admins can modify
+            workspace settings.
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       {error ? (
         <Alert variant="destructive">
@@ -253,7 +286,38 @@ export default function SettingsPage(): React.ReactElement {
         </CardContent>
       </Card>
 
-      <form onSubmit={(e) => void onSave(e)}>
+      <form onSubmit={(e) => void onSave(e)} className="space-y-6">
+        <Card>
+          <CardHeader>
+            <CardTitle>Personal lessons overlay</CardTitle>
+            <CardDescription>
+              Allow workspace members to overlay their private{" "}
+              <code className="font-mono text-xs">scope=user</code> lessons in
+              briefs and searches inside this workspace.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="flex items-center justify-between gap-4 rounded-lg border bg-muted/30 p-3.5">
+              <div className="space-y-0.5">
+                <div className="text-sm font-medium text-foreground">
+                  {overlayEnabled ? "Enabled" : "Disabled"}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {overlayEnabled
+                    ? "Members see only their own personal lessons alongside shared workspace memory."
+                    : "Cross-workspace personal lessons are hidden for all members in this workspace."}
+                </p>
+              </div>
+              <Switch
+                aria-label="Allow personal lessons overlay"
+                checked={overlayEnabled}
+                disabled={!canEdit}
+                onCheckedChange={setOverlayEnabled}
+              />
+            </div>
+          </CardContent>
+        </Card>
+
         <Card>
           <CardHeader>
             <CardTitle>Embeddings configuration</CardTitle>
@@ -269,11 +333,12 @@ export default function SettingsPage(): React.ReactElement {
                 <button
                   key={opt.value}
                   type="button"
+                  disabled={!canEdit}
                   onClick={() => setEmbeddingsMode(opt.value)}
                   className={
                     selected
-                      ? "flex w-full items-start justify-between gap-3 rounded-lg border border-primary bg-primary/5 p-3.5 text-left transition-colors"
-                      : "flex w-full items-start justify-between gap-3 rounded-lg border bg-background p-3.5 text-left transition-colors hover:bg-muted/50"
+                      ? "flex w-full items-start justify-between gap-3 rounded-lg border border-primary bg-primary/5 p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60"
+                      : "flex w-full items-start justify-between gap-3 rounded-lg border bg-background p-3.5 text-left transition-colors hover:bg-muted/50 disabled:cursor-not-allowed disabled:opacity-60"
                   }
                 >
                   <div className="space-y-0.5">
@@ -299,11 +364,13 @@ export default function SettingsPage(): React.ReactElement {
           </CardContent>
           <CardFooter className="flex items-center justify-between">
             <span className="text-xs text-muted-foreground">
-              {unchanged
-                ? "All changes saved."
-                : `Unsaved change: ${workspace.embeddings_mode} → ${embeddingsMode}`}
+              {!canEdit
+                ? "Owner or admin role required to save changes."
+                : unchanged
+                  ? "All changes saved."
+                  : "Unsaved changes ready to save."}
             </span>
-            <Button type="submit" disabled={unchanged || saving}>
+            <Button type="submit" disabled={!canEdit || unchanged || saving}>
               {saving ? (
                 <>
                   <Loader2 className="size-4 animate-spin" />

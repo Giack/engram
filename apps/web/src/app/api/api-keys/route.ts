@@ -9,7 +9,11 @@ export async function GET(): Promise<Response> {
   try {
     const { authContext } = await requireDashboardAuth();
     const result = await listApiKeys(getAppPool(), authContext);
-    return jsonOk(result);
+    return jsonOk({
+      ...result,
+      role: authContext.role ?? "member",
+      current_user_id: authContext.userId,
+    });
   } catch (err) {
     return jsonError(err);
   }

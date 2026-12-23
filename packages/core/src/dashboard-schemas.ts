@@ -6,6 +6,7 @@ import {
 } from "./schemas.js";
 import {
   EmbeddingsModeSchema,
+  MemberRoleSchema,
   MemoryScopeSchema,
   UuidSchema,
 } from "./types.js";
@@ -92,9 +93,16 @@ export type RevokeApiKeyInput = z.infer<typeof RevokeApiKeyInputSchema>;
 
 export const UpdateWorkspaceInputSchema = z
   .object({
-    embeddings_mode: EmbeddingsModeSchema,
+    embeddings_mode: EmbeddingsModeSchema.optional(),
+    allow_personal_lessons_overlay: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (v) =>
+      v.embeddings_mode !== undefined ||
+      v.allow_personal_lessons_overlay !== undefined,
+    { message: "at least one workspace setting is required" },
+  );
 
 export type UpdateWorkspaceInput = z.infer<typeof UpdateWorkspaceInputSchema>;
 
@@ -105,10 +113,38 @@ export const ProvisionTenantInputSchema = z
     external_org_id: z.string().min(1),
     workspace_slug: ProjectSlugSchema,
     workspace_name: z.string().trim().min(1).max(120),
+    role: MemberRoleSchema.default("owner"),
   })
   .strict();
 
 export type ProvisionTenantInput = z.infer<typeof ProvisionTenantInputSchema>;
+
+export const SyncWorkspaceMembershipInputSchema = z
+  .object({
+    external_auth_id: z.string().min(1),
+    email: z.string().email(),
+    external_org_id: z.string().min(1),
+    workspace_slug: ProjectSlugSchema,
+    workspace_name: z.string().trim().min(1).max(120),
+    role: MemberRoleSchema,
+  })
+  .strict();
+
+export type SyncWorkspaceMembershipInput = z.infer<
+  typeof SyncWorkspaceMembershipInputSchema
+>;
+
+export const RemoveWorkspaceMembershipInputSchema = z
+  .object({
+    external_auth_id: z.string().min(1),
+    external_org_id: z.string().min(1),
+    revoke_api_keys: z.boolean().default(true),
+  })
+  .strict();
+
+export type RemoveWorkspaceMembershipInput = z.infer<
+  typeof RemoveWorkspaceMembershipInputSchema
+>;
 
 /** Re-export for dashboard create-context forms. */
 export { LogicalKeySchema, ProjectSlugSchema, TagsListSchema };
