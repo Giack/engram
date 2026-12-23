@@ -7,6 +7,7 @@ import {
   Brain,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Eye,
   Loader2,
   Pencil,
@@ -73,6 +74,14 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 
+type MemoryType =
+  | "fact"
+  | "decision"
+  | "preference"
+  | "incident"
+  | "handoff"
+  | "note";
+
 interface MemoryRow {
   id: string;
   scope: "project" | "workspace" | "user";
@@ -81,10 +90,48 @@ interface MemoryRow {
   tags: string[];
   logical_key: string | null;
   pinned: boolean;
+  memory_type: MemoryType | null;
+  expires_at: string | null;
   status: string;
   project_slug: string | null;
   has_embedding: boolean;
   updated_at: string;
+}
+
+const MEMORY_TYPES: MemoryType[] = [
+  "fact",
+  "decision",
+  "preference",
+  "incident",
+  "handoff",
+  "note",
+];
+
+const TTL_OPTIONS: { value: string; label: string; seconds?: number }[] = [
+  { value: "never", label: "Never expires" },
+  { value: "24h", label: "24 hours", seconds: 86_400 },
+  { value: "7d", label: "7 days", seconds: 604_800 },
+  { value: "30d", label: "30 days", seconds: 2_592_000 },
+];
+
+const ALL_TYPES = "__all__";
+const NO_TYPE = "__none__";
+
+function formatExpiry(iso: string): { label: string; expired: boolean } {
+  const diffMs = new Date(iso).getTime() - Date.now();
+  if (diffMs <= 0) return { label: "expired", expired: true };
+  const hours = Math.ceil(diffMs / 3_600_000);
+  if (hours < 24) return { label: `expires in ${hours}h`, expired: false };
+  const days = Math.ceil(diffMs / 86_400_000);
+  return { label: `expires in ${days}d`, expired: false };
+}
+
+function toDatetimeLocalValue(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 interface ProjectOption {
@@ -119,6 +166,9 @@ export default function MemoriesPage(): React.ReactElement {
   const [projectFilter, setProjectFilter] = useState(ALL_PROJECTS);
   const [scopeFilter, setScopeFilter] = useState("project,workspace,user");
   const [statusFilter, setStatusFilter] = useState("active");
+  const [typeFilter, setTypeFilter] = useState(ALL_TYPES);
+  const [lifecycleFilter, setLifecycleFilter] = useState("default");
+  const [archivingExpired, setArchivingExpired] = useState(false);
   const [tagsInput, setTagsInput] = useState("");
   const [tagsFilter, setTagsFilter] = useState("");
   const [offset, setOffset] = useState(0);
@@ -130,6 +180,8 @@ export default function MemoriesPage(): React.ReactElement {
   const [editContent, setEditContent] = useState("");
   const [editTags, setEditTags] = useState("");
   const [editPinned, setEditPinned] = useState(false);
+  const [editType, setEditType] = useState<string>(NO_TYPE);
+  const [editExpiresAt, setEditExpiresAt] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Archive confirm dialog
@@ -147,12 +199,16 @@ export default function MemoriesPage(): React.ReactElement {
   const [lessonContent, setLessonContent] = useState("");
   const [lessonTags, setLessonTags] = useState("");
   const [lessonPinned, setLessonPinned] = useState(false);
+  const [lessonType, setLessonType] = useState<string>(NO_TYPE);
+  const [lessonTtl, setLessonTtl] = useState<string>("never");
 
   const [ctxProject, setCtxProject] = useState("");
   const [ctxKey, setCtxKey] = useState("");
   const [ctxTitle, setCtxTitle] = useState("");
   const [ctxContent, setCtxContent] = useState("");
   const [ctxTags, setCtxTags] = useState("");
+  const [ctxType, setCtxType] = useState<string>(NO_TYPE);
+  const [ctxTtl, setCtxTtl] = useState<string>("never");
 
   // Debounce search and tags
   useEffect(() => {
@@ -196,6 +252,14 @@ export default function MemoriesPage(): React.ReactElement {
       }
       if (scopeFilter) params.set("scopes", scopeFilter);
       if (statusFilter) params.set("status", statusFilter);
+      if (typeFilter !== ALL_TYPES) params.set("memory_type", typeFilter);
+      if (lifecycleFilter === "expiring") {
+        params.set("expiring_within_days", "7");
+      } else if (lifecycleFilter === "stale") {
+        params.set("stale_days", "60");
+      } else if (lifecycleFilter === "expired") {
+        params.set("include_expired", "true");
+      }
       if (tagsFilter) params.set("tags", tagsFilter);
       params.set("limit", String(PAGE_SIZE));
       params.set("offset", String(offset));
@@ -222,7 +286,16 @@ export default function MemoriesPage(): React.ReactElement {
     } finally {
       setLoading(false);
     }
-  }, [query, projectFilter, scopeFilter, statusFilter, tagsFilter, offset]);
+  }, [
+    query,
+    projectFilter,
+    scopeFilter,
+    statusFilter,
+    typeFilter,
+    lifecycleFilter,
+    tagsFilter,
+    offset,
+  ]);
 
   useEffect(() => {
     void load();
@@ -235,6 +308,8 @@ export default function MemoriesPage(): React.ReactElement {
     setEditContent(memory.content);
     setEditTags(memory.tags.join(", "));
     setEditPinned(memory.pinned);
+    setEditType(memory.memory_type ?? NO_TYPE);
+    setEditExpiresAt(toDatetimeLocalValue(memory.expires_at));
   }
 
   function resetFilters(): void {
@@ -243,9 +318,41 @@ export default function MemoriesPage(): React.ReactElement {
     setProjectFilter(ALL_PROJECTS);
     setScopeFilter("project,workspace,user");
     setStatusFilter("active");
+    setTypeFilter(ALL_TYPES);
+    setLifecycleFilter("default");
     setTagsInput("");
     setTagsFilter("");
     setOffset(0);
+  }
+
+  async function onArchiveExpired(): Promise<void> {
+    setArchivingExpired(true);
+    try {
+      const res = await fetch("/api/memories", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "archive_expired" }),
+      });
+      const data = (await res.json()) as {
+        archived_count?: number;
+        error?: { message: string };
+      };
+      if (!res.ok) {
+        toast.error(data.error?.message ?? "Failed to archive expired memories");
+        return;
+      }
+      const count = data.archived_count ?? 0;
+      toast.success(
+        count > 0
+          ? `Archived ${count} expired ${count === 1 ? "memory" : "memories"}`
+          : "No expired memories to archive",
+      );
+      await load();
+    } catch {
+      toast.error("Network error while archiving expired memories");
+    } finally {
+      setArchivingExpired(false);
+    }
   }
 
   async function onCreateLesson(e: FormEvent<HTMLFormElement>): Promise<void> {
@@ -257,6 +364,7 @@ export default function MemoriesPage(): React.ReactElement {
     }
     setCreating(true);
     try {
+      const ttlSeconds = TTL_OPTIONS.find((o) => o.value === lessonTtl)?.seconds;
       const res = await fetch("/api/memories", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -268,18 +376,36 @@ export default function MemoriesPage(): React.ReactElement {
           tags,
           source_agent: "dashboard",
           pinned: lessonPinned,
+          ...(lessonType !== NO_TYPE ? { memory_type: lessonType } : {}),
+          ...(ttlSeconds ? { ttl_seconds: ttlSeconds } : {}),
         }),
       });
-      const data = (await res.json()) as { error?: { message: string } };
+      const data = (await res.json()) as {
+        redacted_secrets?: string[];
+        similar_memories?: { id: string; title: string; similarity: number }[];
+        error?: { message: string };
+      };
       if (!res.ok) {
         toast.error(data.error?.message ?? "Failed to save lesson");
         return;
       }
       toast.success("Lesson saved");
+      if (data.redacted_secrets && data.redacted_secrets.length > 0) {
+        toast.info(
+          `Saved with redacted secrets: ${data.redacted_secrets.join(", ")}`,
+        );
+      }
+      if (data.similar_memories && data.similar_memories.length > 0) {
+        toast.info(
+          `Similar lesson found: "${data.similar_memories[0]!.title}"`,
+        );
+      }
       setLessonTitle("");
       setLessonContent("");
       setLessonTags("");
       setLessonPinned(false);
+      setLessonType(NO_TYPE);
+      setLessonTtl("never");
       setCreateOpen(false);
       setOffset(0);
       await load();
@@ -298,6 +424,7 @@ export default function MemoriesPage(): React.ReactElement {
     }
     setCreating(true);
     try {
+      const ttlSeconds = TTL_OPTIONS.find((o) => o.value === ctxTtl)?.seconds;
       const res = await fetch("/api/memories", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -309,18 +436,30 @@ export default function MemoriesPage(): React.ReactElement {
           content: ctxContent.trim(),
           tags: parseTags(ctxTags),
           source_agent: "dashboard",
+          ...(ctxType !== NO_TYPE ? { memory_type: ctxType } : {}),
+          ...(ttlSeconds ? { ttl_seconds: ttlSeconds } : {}),
         }),
       });
-      const data = (await res.json()) as { error?: { message: string } };
+      const data = (await res.json()) as {
+        redacted_secrets?: string[];
+        error?: { message: string };
+      };
       if (!res.ok) {
         toast.error(data.error?.message ?? "Failed to upsert context");
         return;
       }
       toast.success("Project context saved");
+      if (data.redacted_secrets && data.redacted_secrets.length > 0) {
+        toast.info(
+          `Saved with redacted secrets: ${data.redacted_secrets.join(", ")}`,
+        );
+      }
       setCtxKey("");
       setCtxTitle("");
       setCtxContent("");
       setCtxTags("");
+      setCtxType(NO_TYPE);
+      setCtxTtl("never");
       setCreateOpen(false);
       setOffset(0);
       await load();
@@ -337,6 +476,11 @@ export default function MemoriesPage(): React.ReactElement {
     setSavingEdit(true);
     try {
       const tags = parseTags(editTags);
+      const nextMemoryType =
+        editType === NO_TYPE ? null : (editType as MemoryType);
+      const nextExpiresAt = editExpiresAt
+        ? new Date(editExpiresAt).toISOString()
+        : null;
       const res = await fetch(`/api/memories/${selected.id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
@@ -345,10 +489,13 @@ export default function MemoriesPage(): React.ReactElement {
           content: editContent,
           tags,
           pinned: editPinned,
+          memory_type: nextMemoryType,
+          expires_at: nextExpiresAt,
         }),
       });
       const data = (await res.json()) as {
         memory?: Partial<MemoryRow>;
+        redacted_secrets?: string[];
         error?: { message: string };
       };
       if (!res.ok) {
@@ -356,14 +503,29 @@ export default function MemoriesPage(): React.ReactElement {
         return;
       }
       toast.success("Memory updated");
+      if (data.redacted_secrets && data.redacted_secrets.length > 0) {
+        toast.info(
+          `Saved with redacted secrets: ${data.redacted_secrets.join(", ")}`,
+        );
+      }
       setSelected((prev) =>
         prev
           ? {
               ...prev,
-              title: editTitle.trim(),
-              content: editContent,
+              title: data.memory?.title ?? editTitle.trim(),
+              content: data.memory?.content ?? editContent,
               tags,
               pinned: editPinned,
+              memory_type:
+                data.memory?.memory_type !== undefined
+                  ? (data.memory.memory_type as MemoryType | null)
+                  : nextMemoryType,
+              expires_at:
+                data.memory?.expires_at !== undefined
+                  ? data.memory.expires_at
+                    ? String(data.memory.expires_at)
+                    : null
+                  : nextExpiresAt,
               updated_at: data.memory?.updated_at
                 ? String(data.memory.updated_at)
                 : new Date().toISOString(),
@@ -429,6 +591,8 @@ export default function MemoriesPage(): React.ReactElement {
     projectFilter !== ALL_PROJECTS ||
     scopeFilter !== "project,workspace,user" ||
     statusFilter !== "active" ||
+    typeFilter !== ALL_TYPES ||
+    lifecycleFilter !== "default" ||
     Boolean(tagsInput);
 
   const rangeStart = total === 0 ? 0 : offset + 1;
@@ -520,6 +684,48 @@ export default function MemoriesPage(): React.ReactElement {
                 </SelectContent>
               </Select>
 
+              <Select
+                value={typeFilter}
+                onValueChange={(v) => {
+                  if (v !== null) {
+                    setTypeFilter(v);
+                    setOffset(0);
+                  }
+                }}
+              >
+                <SelectTrigger className="w-full sm:w-36">
+                  <SelectValue placeholder="All types" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL_TYPES}>All types</SelectItem>
+                  {MEMORY_TYPES.map((t) => (
+                    <SelectItem key={t} value={t}>
+                      {t}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select
+                value={lifecycleFilter}
+                onValueChange={(v) => {
+                  if (v !== null) {
+                    setLifecycleFilter(v);
+                    setOffset(0);
+                  }
+                }}
+              >
+                <SelectTrigger className="w-full sm:w-40">
+                  <SelectValue placeholder="Lifecycle" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="default">Default (active TTL)</SelectItem>
+                  <SelectItem value="expiring">Expiring (7d)</SelectItem>
+                  <SelectItem value="stale">Stale (60d+)</SelectItem>
+                  <SelectItem value="expired">Include expired</SelectItem>
+                </SelectContent>
+              </Select>
+
               <Input
                 value={tagsInput}
                 onChange={(e) => setTagsInput(e.target.value)}
@@ -557,11 +763,28 @@ export default function MemoriesPage(): React.ReactElement {
               </TabsList>
             </Tabs>
 
-            {hasFilters ? (
-              <Button variant="ghost" size="sm" onClick={resetFilters}>
-                Reset filters
-              </Button>
-            ) : null}
+            <div className="flex items-center gap-2">
+              {lifecycleFilter === "expired" ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={archivingExpired}
+                  onClick={() => void onArchiveExpired()}
+                >
+                  {archivingExpired ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Archive className="size-3.5" />
+                  )}
+                  Archive expired
+                </Button>
+              ) : null}
+              {hasFilters ? (
+                <Button variant="ghost" size="sm" onClick={resetFilters}>
+                  Reset filters
+                </Button>
+              ) : null}
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -629,14 +852,40 @@ export default function MemoriesPage(): React.ReactElement {
                           {m.title}
                         </span>
                       </div>
-                      {m.status !== "active" ? (
-                        <Badge
-                          variant="outline"
-                          className="mt-1 border-amber-500/30 text-[10px] text-amber-600 dark:text-amber-400"
-                        >
-                          {m.status}
-                        </Badge>
-                      ) : null}
+                      <div className="flex flex-wrap items-center gap-1">
+                        {m.status !== "active" ? (
+                          <Badge
+                            variant="outline"
+                            className="mt-1 border-amber-500/30 text-[10px] text-amber-600 dark:text-amber-400"
+                          >
+                            {m.status}
+                          </Badge>
+                        ) : null}
+                        {m.memory_type ? (
+                          <Badge
+                            variant="outline"
+                            className="mt-1 font-mono text-[10px] text-muted-foreground"
+                          >
+                            {m.memory_type}
+                          </Badge>
+                        ) : null}
+                        {m.expires_at ? (() => {
+                          const exp = formatExpiry(m.expires_at);
+                          return (
+                            <Badge
+                              variant="outline"
+                              className={
+                                exp.expired
+                                  ? "mt-1 gap-1 border-destructive/40 text-[10px] text-destructive"
+                                  : "mt-1 gap-1 border-amber-500/30 text-[10px] text-amber-600 dark:text-amber-400"
+                              }
+                            >
+                              <Clock className="size-2.5" />
+                              {exp.label}
+                            </Badge>
+                          );
+                        })() : null}
+                      </div>
                     </TableCell>
                     <TableCell>
                       <div className="flex flex-col gap-1">
@@ -809,6 +1058,27 @@ export default function MemoriesPage(): React.ReactElement {
                       pinned
                     </Badge>
                   ) : null}
+                  {selected.memory_type ? (
+                    <Badge variant="outline" className="font-mono text-xs">
+                      {selected.memory_type}
+                    </Badge>
+                  ) : null}
+                  {selected.expires_at ? (() => {
+                    const exp = formatExpiry(selected.expires_at);
+                    return (
+                      <Badge
+                        variant="outline"
+                        className={
+                          exp.expired
+                            ? "gap-1 border-destructive/40 text-destructive"
+                            : "gap-1 border-amber-500/30 text-amber-600 dark:text-amber-400"
+                        }
+                      >
+                        <Clock className="size-2.5" />
+                        {exp.label}
+                      </Badge>
+                    );
+                  })() : null}
                 </div>
                 <SheetTitle className="pr-8">{selected.title}</SheetTitle>
                 <SheetDescription className="flex flex-wrap items-center gap-1 font-mono text-xs">
@@ -900,6 +1170,20 @@ export default function MemoriesPage(): React.ReactElement {
                         {new Date(selected.updated_at).toLocaleString()}
                       </div>
                     </div>
+                    <div>
+                      <div className="text-muted-foreground">Type</div>
+                      <div className="mt-0.5 font-mono font-medium">
+                        {selected.memory_type ?? "—"}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-muted-foreground">Expires</div>
+                      <div className="mt-0.5 font-medium tabular-nums">
+                        {selected.expires_at
+                          ? new Date(selected.expires_at).toLocaleString()
+                          : "Never"}
+                      </div>
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -939,6 +1223,50 @@ export default function MemoriesPage(): React.ReactElement {
                       placeholder="engram, mcp, ops"
                       className="font-mono text-xs"
                     />
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="edit-type">Type</Label>
+                      <Select
+                        value={editType}
+                        onValueChange={(v) => {
+                          if (v !== null) setEditType(v);
+                        }}
+                      >
+                        <SelectTrigger id="edit-type" className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={NO_TYPE}>None</SelectItem>
+                          {MEMORY_TYPES.map((t) => (
+                            <SelectItem key={t} value={t}>
+                              {t}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label htmlFor="edit-expires">Expires at</Label>
+                        {editExpiresAt ? (
+                          <button
+                            type="button"
+                            className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                            onClick={() => setEditExpiresAt("")}
+                          >
+                            Clear
+                          </button>
+                        ) : null}
+                      </div>
+                      <Input
+                        id="edit-expires"
+                        type="datetime-local"
+                        value={editExpiresAt}
+                        onChange={(e) => setEditExpiresAt(e.target.value)}
+                        className="text-xs"
+                      />
+                    </div>
                   </div>
                   <div className="flex items-center justify-between rounded-lg border px-3 py-2.5">
                     <div className="space-y-0.5">
@@ -1116,6 +1444,49 @@ export default function MemoriesPage(): React.ReactElement {
                     className="font-mono text-xs"
                   />
                 </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="lesson-type">Type (optional)</Label>
+                    <Select
+                      value={lessonType}
+                      onValueChange={(v) => {
+                        if (v !== null) setLessonType(v);
+                      }}
+                    >
+                      <SelectTrigger id="lesson-type" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={NO_TYPE}>None</SelectItem>
+                        {MEMORY_TYPES.map((t) => (
+                          <SelectItem key={t} value={t}>
+                            {t}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="lesson-ttl">Expiration</Label>
+                    <Select
+                      value={lessonTtl}
+                      onValueChange={(v) => {
+                        if (v !== null) setLessonTtl(v);
+                      }}
+                    >
+                      <SelectTrigger id="lesson-ttl" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {TTL_OPTIONS.map((o) => (
+                          <SelectItem key={o.value} value={o.value}>
+                            {o.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
                 <DialogFooter>
                   <Button
                     type="button"
@@ -1219,6 +1590,49 @@ export default function MemoriesPage(): React.ReactElement {
                     placeholder="status, handoff"
                     className="font-mono text-xs"
                   />
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ctx-type">Type (optional)</Label>
+                    <Select
+                      value={ctxType}
+                      onValueChange={(v) => {
+                        if (v !== null) setCtxType(v);
+                      }}
+                    >
+                      <SelectTrigger id="ctx-type" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={NO_TYPE}>None</SelectItem>
+                        {MEMORY_TYPES.map((t) => (
+                          <SelectItem key={t} value={t}>
+                            {t}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ctx-ttl">Expiration</Label>
+                    <Select
+                      value={ctxTtl}
+                      onValueChange={(v) => {
+                        if (v !== null) setCtxTtl(v);
+                      }}
+                    >
+                      <SelectTrigger id="ctx-ttl" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {TTL_OPTIONS.map((o) => (
+                          <SelectItem key={o.value} value={o.value}>
+                            {o.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
                 </div>
                 <DialogFooter>
                   <Button

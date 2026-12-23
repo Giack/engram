@@ -19,6 +19,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 
 type EmbeddingsMode = "none" | "zero_retention" | "standard";
+type SecretScanMode = "block" | "redact" | "off";
 type Role = "owner" | "admin" | "member";
 
 interface Workspace {
@@ -27,10 +28,35 @@ interface Workspace {
   name: string;
   plan: string;
   embeddings_mode: EmbeddingsMode;
+  secret_scan_mode: SecretScanMode;
   allow_personal_lessons_overlay: boolean;
   external_org_id: string | null;
   created_at: string;
 }
+
+const SECRET_SCAN_OPTIONS: {
+  value: SecretScanMode;
+  title: string;
+  description: string;
+}[] = [
+  {
+    value: "block",
+    title: "Block writes (recommended)",
+    description:
+      "Reject writes containing detected credentials or secrets (422 secret_detected).",
+  },
+  {
+    value: "redact",
+    title: "Redact automatically",
+    description:
+      "Replace detected secrets with [REDACTED:<rule>] before embedding or persisting.",
+  },
+  {
+    value: "off",
+    title: "Disabled",
+    description: "Skip secret scanning on memory writes.",
+  },
+];
 
 const EMBEDDING_OPTIONS: {
   value: EmbeddingsMode;
@@ -62,6 +88,8 @@ export default function SettingsPage(): React.ReactElement {
   const [role, setRole] = useState<Role>("member");
   const [embeddingsMode, setEmbeddingsMode] =
     useState<EmbeddingsMode>("standard");
+  const [secretScanMode, setSecretScanMode] =
+    useState<SecretScanMode>("block");
   const [overlayEnabled, setOverlayEnabled] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -85,6 +113,7 @@ export default function SettingsPage(): React.ReactElement {
       if (data.workspace) {
         setWorkspace(data.workspace);
         setEmbeddingsMode(data.workspace.embeddings_mode);
+        setSecretScanMode(data.workspace.secret_scan_mode ?? "block");
         setOverlayEnabled(data.workspace.allow_personal_lessons_overlay);
       }
       if (data.role) {
@@ -113,6 +142,7 @@ export default function SettingsPage(): React.ReactElement {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           embeddings_mode: embeddingsMode,
+          secret_scan_mode: secretScanMode,
           allow_personal_lessons_overlay: overlayEnabled,
         }),
       });
@@ -130,6 +160,7 @@ export default function SettingsPage(): React.ReactElement {
       if (data.workspace) {
         setWorkspace(data.workspace);
         setEmbeddingsMode(data.workspace.embeddings_mode);
+        setSecretScanMode(data.workspace.secret_scan_mode ?? "block");
         setOverlayEnabled(data.workspace.allow_personal_lessons_overlay);
       }
       if (data.role) {
@@ -176,6 +207,7 @@ export default function SettingsPage(): React.ReactElement {
   const canEdit = role === "owner" || role === "admin";
   const unchanged =
     embeddingsMode === workspace.embeddings_mode &&
+    secretScanMode === workspace.secret_scan_mode &&
     overlayEnabled === workspace.allow_personal_lessons_overlay;
 
   return (
@@ -274,7 +306,17 @@ export default function SettingsPage(): React.ReactElement {
                 )}
               </dd>
             </div>
-            <div className="space-y-1 sm:col-span-2">
+            <div className="space-y-1">
+              <dt className="text-xs font-medium text-muted-foreground">
+                Secret scanning
+              </dt>
+              <dd>
+                <Badge variant="outline" className="font-mono text-xs">
+                  {workspace.secret_scan_mode}
+                </Badge>
+              </dd>
+            </div>
+            <div className="space-y-1">
               <dt className="text-xs font-medium text-muted-foreground">
                 Created
               </dt>
@@ -315,6 +357,52 @@ export default function SettingsPage(): React.ReactElement {
                 onCheckedChange={setOverlayEnabled}
               />
             </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Secret scanning guardrail</CardTitle>
+            <CardDescription>
+              Protect shared memory from accidental API keys, tokens, private
+              keys, and database credentials before embedding or persisting.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            {SECRET_SCAN_OPTIONS.map((opt) => {
+              const selected = secretScanMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={!canEdit}
+                  onClick={() => setSecretScanMode(opt.value)}
+                  className={
+                    selected
+                      ? "flex w-full items-start justify-between gap-3 rounded-lg border border-primary bg-primary/5 p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60"
+                      : "flex w-full items-start justify-between gap-3 rounded-lg border bg-background p-3.5 text-left transition-colors hover:bg-muted/50 disabled:cursor-not-allowed disabled:opacity-60"
+                  }
+                >
+                  <div className="space-y-0.5">
+                    <div className="text-sm font-medium text-foreground">
+                      {opt.title}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {opt.description}
+                    </p>
+                  </div>
+                  <div
+                    className={
+                      selected
+                        ? "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground"
+                        : "mt-0.5 size-4 shrink-0 rounded-full border border-input"
+                    }
+                  >
+                    {selected ? <Check className="size-2.5" /> : null}
+                  </div>
+                </button>
+              );
+            })}
           </CardContent>
         </Card>
 

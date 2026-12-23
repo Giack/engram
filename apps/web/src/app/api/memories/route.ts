@@ -36,11 +36,18 @@ export async function GET(req: Request): Promise<Response> {
           .filter(Boolean)
       : undefined;
 
+    const staleDaysRaw = url.searchParams.get("stale_days");
+    const expiringRaw = url.searchParams.get("expiring_within_days");
     const input = ListMemoriesInputSchema.parse({
       project_slug: url.searchParams.get("project_slug") ?? undefined,
       scopes,
       tags,
       query: url.searchParams.get("query") ?? undefined,
+      memory_type: url.searchParams.get("memory_type") ?? undefined,
+      include_expired:
+        url.searchParams.get("include_expired") === "true" ? true : undefined,
+      stale_days: staleDaysRaw ? Number(staleDaysRaw) : undefined,
+      expiring_within_days: expiringRaw ? Number(expiringRaw) : undefined,
       status: url.searchParams.get("status") ?? undefined,
       limit: url.searchParams.get("limit")
         ? Number(url.searchParams.get("limit"))
@@ -93,9 +100,14 @@ export async function POST(req: Request): Promise<Response> {
       return jsonOk(result);
     }
 
+    if (kind === "archive_expired") {
+      const result = await memoryOps.archiveExpired(getAppPool(), authContext);
+      return jsonOk(result);
+    }
+
     throw new EngramError(
       "validation_error",
-      "kind must be context|lesson|archive",
+      "kind must be context|lesson|archive|archive_expired",
       400,
     );
   } catch (err) {
