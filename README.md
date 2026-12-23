@@ -18,7 +18,8 @@ Give Claude Code, Codex, Grok Build, Cursor, Antigravity, GitHub Copilot, and an
 - **Hard multi-tenant isolation** via PostgreSQL `FORCE ROW LEVEL SECURITY` (`engram_app` non-superuser role, transaction-local `set_config(..., true)`)
 - **Three clean memory scopes**: `project` (shared per project), `workspace` (shared team lessons), `user` (private personal overlay across workspaces)
 - **Web Dashboard & OAuth 2.1 AS** (`apps/web`): Better Auth + Organizations, PKCE (`S256`), Dynamic Client Registration, EdDSA JWKS, API key management, memory/project browser, dark/light theme
-- **Hybrid search** (PostgreSQL FTS + optional `pgvector` `halfvec(1536)` RRF)
+- **Hybrid search** (PostgreSQL FTS + optional `pgvector` `halfvec(1536)` RRF) with recency decay and structured filters (`memory_type`, date range, tags)
+- **Secret guardrail & memory lifecycle**: deterministic credential scanning (`block` / `redact` / `off` per workspace), near-duplicate lesson detection (`similar_memories` / `supersedes_id`), and optional TTL (`expires_at` / `ttl_seconds`)
 - **Self-hostable in 2 minutes** with Docker Compose (pre-built multi-arch GHCR images or build from source)
 - **Agent memory importers** (`pnpm import-memories`) for Claude Code, Codex, Grok Build, Cursor, and Markdown
 
@@ -116,9 +117,9 @@ curl -fsSL http://localhost:8787/skills/shared-memory/SKILL.md -o SKILL.md
 | --- | --- |
 | `memory_get_brief` | Token-budgeted project brief (`detail=compact`, `format=markdown` default; optional `task_hint`) |
 | `memory_get` | Layer 2 UUID fetch (1–20 ids) to expand indexed entries from a compact brief |
-| `memory_search` | Hybrid FTS + optional `halfvec(1536)` RRF search across allowed scopes |
-| `memory_upsert_context` | Idempotent project context upsert by logical key (`handoff/latest` for session handoffs) |
-| `memory_save_lesson` | Save lesson with `scope=workspace` (default) or `scope=user` (RLS-enforced; optional `pinned`) |
+| `memory_search` | Hybrid FTS + optional `halfvec(1536)` RRF search with recency decay and filters (`tags`, `memory_type`, `updated_after`/`updated_before`, `include_expired`) |
+| `memory_upsert_context` | Idempotent project context upsert by logical key (`handoff/latest` for session handoffs; optional `memory_type`, `expires_at`/`ttl_seconds`; secret guardrail enforced) |
+| `memory_save_lesson` | Save lesson with `scope=workspace` (default) or `scope=user` (RLS-enforced; optional `pinned`, `memory_type`, TTL, `dedupe`, `supersedes_id`; returns `similar_memories`) |
 | `memory_archive` | Archive or supersede a memory |
 | `project_list` | List workspace projects (hides archived unless `include_archived=true`; allowlist-aware) |
 | `project_upsert` | Create or update a project by slug |
