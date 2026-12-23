@@ -21,6 +21,7 @@ import {
 } from "./hash.js";
 import { meterRead, meterWrite } from "./metering.js";
 import type { QuotaEnforcer } from "./quotas.js";
+import { applySecretGuardrail } from "./secrets.js";
 import {
   ArchiveInputSchema,
   GetBriefInputSchema,
@@ -48,7 +49,9 @@ import {
   type AuthContext,
   type EmbeddingsMode,
   type Memory,
+  type MemoryType,
   type Project,
+  type SecretScanMode,
 } from "./types.js";
 
 /** Public project shape returned by project_list / project_upsert. */
@@ -107,6 +110,10 @@ export function mapMemory(row: Record<string, unknown>): Memory {
     source_agent: String(row.source_agent),
     content_hash: String(row.content_hash),
     pinned: Boolean(row.pinned),
+    memory_type: (row.memory_type as MemoryType | null) ?? null,
+    expires_at: row.expires_at
+      ? new Date(row.expires_at as string | Date)
+      : null,
     last_hit_at: row.last_hit_at
       ? new Date(row.last_hit_at as string | Date)
       : null,
@@ -116,6 +123,8 @@ export function mapMemory(row: Record<string, unknown>): Memory {
 }
 
 let embeddingColumnCache: boolean | null = null;
+let pgTrgmCache: boolean | null = null;
+let hnswIterativeScanCache: boolean | null = null;
 
 /** Detect halfvec embedding column (cached per process). */
 export async function hasEmbeddingColumn(
@@ -145,15 +154,100 @@ export function resetEmbeddingColumnCache(): void {
   embeddingColumnCache = null;
 }
 
+/** Detect pg_trgm extension availability (cached per process). */
+export async function hasPgTrgm(client: PoolClient): Promise<boolean> {
+  if (pgTrgmCache !== null) return pgTrgmCache;
+  const res = await client.query<{ ok: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') AS ok`,
+  );
+  pgTrgmCache = Boolean(res.rows[0]?.ok);
+  return pgTrgmCache;
+}
+
+/** Test helper — reset cached pg_trgm detection. */
+export function resetPgTrgmCache(): void {
+  pgTrgmCache = null;
+}
+
+/**
+ * Enable pgvector 0.8+ iterative HNSW scans for better RLS post-filter recall.
+ * Uses a savepoint so pgvector < 0.8 never aborts the active transaction.
+ */
+async function enableHnswIterativeScanIfSupported(
+  client: PoolClient,
+): Promise<void> {
+  if (hnswIterativeScanCache === false) return;
+  try {
+    await client.query("SAVEPOINT engram_hnsw_scan");
+    await client.query("SET LOCAL hnsw.iterative_scan = relaxed_order");
+    await client.query("RELEASE SAVEPOINT engram_hnsw_scan");
+    hnswIterativeScanCache = true;
+  } catch {
+    await client.query("ROLLBACK TO SAVEPOINT engram_hnsw_scan").catch(() => {});
+    await client.query("RELEASE SAVEPOINT engram_hnsw_scan").catch(() => {});
+    hnswIterativeScanCache = false;
+  }
+}
+
+/** Test helper — reset cached hnsw.iterative_scan detection. */
+export function resetHnswIterativeScanCache(): void {
+  hnswIterativeScanCache = null;
+}
+
+export async function getWorkspacePolicy(
+  client: PoolClient,
+  workspaceId: string,
+): Promise<{
+  embeddings_mode: EmbeddingsMode;
+  secret_scan_mode: SecretScanMode;
+}> {
+  const res = await client.query<{
+    embeddings_mode: EmbeddingsMode;
+    secret_scan_mode: SecretScanMode;
+  }>(
+    `SELECT embeddings_mode, secret_scan_mode FROM workspaces WHERE id = $1 LIMIT 1`,
+    [workspaceId],
+  );
+  return {
+    embeddings_mode: res.rows[0]?.embeddings_mode ?? "none",
+    secret_scan_mode: res.rows[0]?.secret_scan_mode ?? "block",
+  };
+}
+
+function resolveExpiresAt(
+  expiresAt: string | null | undefined,
+  ttlSeconds: number | undefined,
+): { provided: boolean; value: Date | null } {
+  if (expiresAt !== undefined) {
+    return {
+      provided: true,
+      value: expiresAt === null ? null : new Date(expiresAt),
+    };
+  }
+  if (ttlSeconds !== undefined) {
+    return {
+      provided: true,
+      value: new Date(Date.now() + ttlSeconds * 1000),
+    };
+  }
+  return { provided: false, value: null };
+}
+
+function sameDate(a: Date | null, b: Date | null): boolean {
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  return a.getTime() === b.getTime();
+}
+
+function recencyDecaySql(alias: string): string {
+  return `(0.7 + 0.3 * exp(-0.693147 * GREATEST(0, EXTRACT(EPOCH FROM (now() - GREATEST(${alias}.updated_at, COALESCE(${alias}.last_hit_at, ${alias}.updated_at)))) / 86400.0) / 60.0))`;
+}
+
 async function getWorkspaceEmbeddingsMode(
   client: PoolClient,
   workspaceId: string,
 ): Promise<EmbeddingsMode> {
-  const res = await client.query<{ embeddings_mode: EmbeddingsMode }>(
-    `SELECT embeddings_mode FROM workspaces WHERE id = $1 LIMIT 1`,
-    [workspaceId],
-  );
-  return res.rows[0]?.embeddings_mode ?? "none";
+  return (await getWorkspacePolicy(client, workspaceId)).embeddings_mode;
 }
 
 async function maybeEmbedText(
@@ -240,6 +334,7 @@ async function loadActiveProjectMemories(
     WHERE scope = 'project'
       AND project_id = $1
       AND status = 'active'
+      AND (expires_at IS NULL OR expires_at > now())
       ${tagClause}
     ORDER BY updated_at DESC
     `,
@@ -248,33 +343,63 @@ async function loadActiveProjectMemories(
   return res.rows.map((r) => mapMemory(r as Record<string, unknown>));
 }
 
-async function loadActiveLessons(
-  client: PoolClient,
-  scope: "workspace" | "user",
-  workspaceId: string | null,
-  ownerUserId: string | null,
-): Promise<Memory[]> {
-  const params: unknown[] = [];
-  const clauses: string[] = [
-    `scope = $${params.push(scope)}`,
-    `status = 'active'`,
-  ];
+const BRIEF_LESSON_SQL_LIMIT = 200;
 
-  if (scope === "workspace") {
-    clauses.push(`workspace_id = $${params.push(workspaceId)}`);
+async function loadRelevantLessonsSql(
+  client: PoolClient,
+  opts: {
+    scope: "workspace" | "user";
+    workspaceId: string | null;
+    ownerUserId: string | null;
+    relevanceTags: string[];
+    taskHintMatchedIds: string[];
+  },
+): Promise<{ lessons: Memory[]; totalCount: number }> {
+  const baseParams: unknown[] = [];
+  const baseClauses: string[] = [
+    `scope = $${baseParams.push(opts.scope)}`,
+    `status = 'active'`,
+    `(expires_at IS NULL OR expires_at > now())`,
+  ];
+  if (opts.scope === "workspace") {
+    baseClauses.push(`workspace_id = $${baseParams.push(opts.workspaceId)}`);
   } else {
-    clauses.push(`owner_user_id = $${params.push(ownerUserId)}`);
+    baseClauses.push(`owner_user_id = $${baseParams.push(opts.ownerUserId)}`);
   }
+  const baseWhere = baseClauses.join(" AND ");
+
+  const countRes = await client.query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM memories WHERE ${baseWhere}`,
+    baseParams,
+  );
+  const totalCount = Number(countRes.rows[0]?.n ?? 0);
+  if (totalCount === 0) {
+    return { lessons: [], totalCount: 0 };
+  }
+
+  const selectParams = [...baseParams];
+  const tagsParam = selectParams.push(opts.relevanceTags);
+  const hintParam = selectParams.push(opts.taskHintMatchedIds);
+  const limitParam = selectParams.push(BRIEF_LESSON_SQL_LIMIT);
 
   const res = await client.query(
     `
     SELECT * FROM memories
-    WHERE ${clauses.join(" AND ")}
-    ORDER BY updated_at DESC
+    WHERE ${baseWhere}
+      AND (
+        pinned = true
+        OR tags && $${tagsParam}::text[]
+        OR id = ANY($${hintParam}::uuid[])
+      )
+    ORDER BY pinned DESC, updated_at DESC
+    LIMIT $${limitParam}
     `,
-    params,
+    selectParams,
   );
-  return res.rows.map((r) => mapMemory(r as Record<string, unknown>));
+  return {
+    lessons: res.rows.map((r) => mapMemory(r as Record<string, unknown>)),
+    totalCount,
+  };
 }
 
 interface LessonMatchScores {
@@ -311,6 +436,7 @@ async function matchLessonsByTaskHint(
 
   const provider = deps?.embeddings;
   if (queryVec && provider) {
+    await enableHnswIterativeScanIfSupported(client);
     params.push(toVectorLiteral(queryVec));
     const embParam = params.length;
     params.push(provider.model);
@@ -321,6 +447,7 @@ async function matchLessonsByTaskHint(
         SELECT id, tsv, embedding, embedding_model
         FROM memories
         WHERE status = 'active'
+          AND (expires_at IS NULL OR expires_at > now())
           AND scope = $2
           AND ${scopeClause}
       ),
@@ -380,6 +507,7 @@ async function matchLessonsByTaskHint(
       ) AS rank_fts
     FROM memories
     WHERE status = 'active'
+      AND (expires_at IS NULL OR expires_at > now())
       AND scope = $2
       AND ${scopeClause}
       AND tsv @@ plainto_tsquery('simple', $1)
@@ -418,7 +546,10 @@ async function touchLastHitAtSafe(
   if (ids.length === 0) return;
   try {
     await client.query(
-      `UPDATE memories SET last_hit_at = now() WHERE id = ANY($1::uuid[])`,
+      `UPDATE memories
+       SET last_hit_at = now()
+       WHERE id = ANY($1::uuid[])
+         AND (last_hit_at IS NULL OR last_hit_at < now() - interval '1 hour')`,
       [ids],
     );
   } catch {
@@ -447,23 +578,6 @@ export async function getBrief(
       input.tags,
     );
 
-    const workspaceLessons = await loadActiveLessons(
-      client,
-      "workspace",
-      auth.workspaceId,
-      null,
-    );
-
-    let userLessons: Memory[] = [];
-    if (input.include_personal_lessons && auth.allowUserLessonsRead) {
-      userLessons = await loadActiveLessons(
-        client,
-        "user",
-        null,
-        auth.userId,
-      );
-    }
-
     const relevanceTags = unionTags(project.default_tags, input.tags ?? []);
 
     let wsHint: LessonMatchScores | null = null;
@@ -476,7 +590,7 @@ export async function getBrief(
         input.task_hint,
         deps,
       );
-      if (userLessons.length > 0) {
+      if (input.include_personal_lessons && auth.allowUserLessonsRead) {
         userHint = await matchLessonsByTaskHint(
           client,
           auth,
@@ -487,14 +601,33 @@ export async function getBrief(
       }
     }
 
-    const relevantWs = workspaceLessons.filter((m) =>
+    const wsLoaded = await loadRelevantLessonsSql(client, {
+      scope: "workspace",
+      workspaceId: auth.workspaceId,
+      ownerUserId: null,
+      relevanceTags,
+      taskHintMatchedIds: wsHint ? Array.from(wsHint.matchedIds) : [],
+    });
+
+    const userLoaded =
+      input.include_personal_lessons && auth.allowUserLessonsRead
+        ? await loadRelevantLessonsSql(client, {
+            scope: "user",
+            workspaceId: null,
+            ownerUserId: auth.userId,
+            relevanceTags,
+            taskHintMatchedIds: userHint ? Array.from(userHint.matchedIds) : [],
+          })
+        : { lessons: [], totalCount: 0 };
+
+    const relevantWs = wsLoaded.lessons.filter((m) =>
       isLessonRelevant({
         memory: m,
         relevanceTags,
         taskHintMatchedIds: wsHint?.matchedIds ?? null,
       }),
     );
-    const relevantUser = userLessons.filter((m) =>
+    const relevantUser = userLoaded.lessons.filter((m) =>
       isLessonRelevant({
         memory: m,
         relevanceTags,
@@ -530,8 +663,10 @@ export async function getBrief(
     );
     const withOmitted: BriefResult = {
       ...brief,
-      omitted_lessons_count:
-        workspaceLessons.length + userLessons.length - includedLessonIds.size,
+      omitted_lessons_count: Math.max(
+        0,
+        wsLoaded.totalCount + userLoaded.totalCount - includedLessonIds.size,
+      ),
     };
     const result = applyBriefDetail(withOmitted, input.detail);
 
@@ -554,6 +689,8 @@ export interface SearchHit {
   score: number;
   logical_key: string | null;
   project_id: string | null;
+  memory_type: MemoryType | null;
+  expires_at: Date | null;
 }
 
 /** Public memory shape returned by memory_get (active rows only). */
@@ -566,14 +703,16 @@ export interface MemoryGetItem {
   logical_key: string | null;
   project_id: string | null;
   pinned: boolean;
+  memory_type: MemoryType | null;
+  expires_at: Date | null;
   updated_at: Date;
 }
 
 /**
  * Fetch full memory bodies by UUID.
- * Missing / cross-tenant / non-allowlisted project / disallowed user-lesson
- * ids are omitted (no existence oracle). Results preserve request order after
- * dedupe. Only `status = 'active'` rows are returned (same as memory_search).
+ * Missing / cross-tenant / non-allowlisted project / disallowed user-lesson /
+ * expired ids are omitted (no existence oracle). Results preserve request order
+ * after dedupe. Only `status = 'active'` non-expired rows are returned.
  */
 export async function getMemoriesByIds(
   pool: Pool,
@@ -587,10 +726,11 @@ export async function getMemoriesByIds(
     const res = await client.query(
       `
       SELECT id, scope, title, content, tags, logical_key, project_id,
-             pinned, updated_at
+             pinned, memory_type, expires_at, updated_at
       FROM memories
       WHERE id = ANY($1::uuid[])
         AND status = 'active'
+        AND (expires_at IS NULL OR expires_at > now())
       `,
       [input.ids],
     );
@@ -625,6 +765,10 @@ export async function getMemoriesByIds(
         logical_key: (r.logical_key as string | null) ?? null,
         project_id: projectId,
         pinned: Boolean(r.pinned),
+        memory_type: (r.memory_type as MemoryType | null) ?? null,
+        expires_at: r.expires_at
+          ? new Date(r.expires_at as string | Date)
+          : null,
         updated_at: new Date(r.updated_at as string | Date),
       });
     }
@@ -700,6 +844,10 @@ export async function searchMemories(
       `scope = ANY($2::text[])`,
     ];
 
+    if (!input.include_expired) {
+      baseFilters.push(`(expires_at IS NULL OR expires_at > now())`);
+    }
+
     if (projectId) {
       params.push(projectId);
       baseFilters.push(
@@ -712,10 +860,27 @@ export async function searchMemories(
       baseFilters.push(`tags && $${params.length}::text[]`);
     }
 
+    if (input.memory_type) {
+      params.push(input.memory_type);
+      baseFilters.push(`memory_type = $${params.length}`);
+    }
+
+    if (input.updated_after) {
+      params.push(input.updated_after);
+      baseFilters.push(`updated_at >= $${params.length}::timestamptz`);
+    }
+
+    if (input.updated_before) {
+      params.push(input.updated_before);
+      baseFilters.push(`updated_at <= $${params.length}::timestamptz`);
+    }
+
     const whereBase = baseFilters.join(" AND ");
+    const decayExpr = recencyDecaySql("m");
 
     const provider = deps?.embeddings;
     if (queryVec && provider) {
+      await enableHnswIterativeScanIfSupported(client);
       params.push(toVectorLiteral(queryVec));
       const embParam = params.length;
       params.push(provider.model);
@@ -727,7 +892,8 @@ export async function searchMemories(
         `
         WITH base AS (
           SELECT id, scope, title, content, tags, logical_key, project_id,
-                 tsv, embedding, embedding_model, updated_at
+                 memory_type, expires_at, tsv, embedding, embedding_model,
+                 updated_at, last_hit_at
           FROM memories
           WHERE ${whereBase}
         ),
@@ -757,16 +923,17 @@ export async function searchMemories(
             vec.rank_vec,
             (CASE WHEN fts.rank_fts IS NULL THEN 0 ELSE 1.0 / (60 + fts.rank_fts) END)
               + (CASE WHEN vec.rank_vec IS NULL THEN 0 ELSE 1.0 / (60 + vec.rank_vec) END)
-              AS score
+              AS raw_score
           FROM fts
           FULL OUTER JOIN vec ON vec.id = fts.id
         )
         SELECT
           m.id, m.scope, m.title, m.content, m.tags, m.logical_key, m.project_id,
-          fused.score
+          m.memory_type, m.expires_at,
+          (fused.raw_score * ${decayExpr}) AS score
         FROM fused
         JOIN memories m ON m.id = fused.id
-        ORDER BY fused.score DESC, m.updated_at DESC
+        ORDER BY score DESC, m.updated_at DESC
         LIMIT $${limitParam}
         `,
         params,
@@ -781,6 +948,10 @@ export async function searchMemories(
         score: Number(r.score),
         logical_key: (r.logical_key as string | null) ?? null,
         project_id: (r.project_id as string | null) ?? null,
+        memory_type: (r.memory_type as MemoryType | null) ?? null,
+        expires_at: r.expires_at
+          ? new Date(r.expires_at as string | Date)
+          : null,
       }));
 
       await meterRead(client, auth.workspaceId, 0);
@@ -791,17 +962,24 @@ export async function searchMemories(
     params.push(input.limit);
     const res = await client.query(
       `
+      WITH ranked AS (
+        SELECT
+          m.id, m.scope, m.title, m.content, m.tags, m.logical_key, m.project_id,
+          m.memory_type, m.expires_at, m.updated_at, m.last_hit_at,
+          row_number() OVER (
+            ORDER BY ts_rank_cd(m.tsv, plainto_tsquery('simple', $1)) DESC,
+                     m.updated_at DESC
+          ) AS rank_fts
+        FROM memories m
+        WHERE ${whereBase}
+          AND m.tsv @@ plainto_tsquery('simple', $1)
+      )
       SELECT
-        id, scope, title, content, tags, logical_key, project_id,
-        ts_rank_cd(tsv, plainto_tsquery('simple', $1)) AS fts_rank,
-        row_number() OVER (
-          ORDER BY ts_rank_cd(tsv, plainto_tsquery('simple', $1)) DESC,
-                   updated_at DESC
-        ) AS rank_fts
-      FROM memories
-      WHERE ${whereBase}
-        AND tsv @@ plainto_tsquery('simple', $1)
-      ORDER BY fts_rank DESC, updated_at DESC
+        m.id, m.scope, m.title, m.content, m.tags, m.logical_key, m.project_id,
+        m.memory_type, m.expires_at,
+        ((1.0 / (60 + m.rank_fts)) * ${decayExpr}) AS score
+      FROM ranked m
+      ORDER BY score DESC, m.updated_at DESC
       LIMIT $${params.length}
       `,
       params,
@@ -813,9 +991,13 @@ export async function searchMemories(
       title: String(r.title),
       content: String(r.content),
       tags: (r.tags as string[]) ?? [],
-      score: rrfScore(Number(r.rank_fts), null),
+      score: Number(r.score),
       logical_key: (r.logical_key as string | null) ?? null,
       project_id: (r.project_id as string | null) ?? null,
+      memory_type: (r.memory_type as MemoryType | null) ?? null,
+      expires_at: r.expires_at
+        ? new Date(r.expires_at as string | Date)
+        : null,
     }));
 
     await meterRead(client, auth.workspaceId, 0);
@@ -867,21 +1049,155 @@ function embeddingModelOrNull(
   return deps?.embeddings?.model ?? null;
 }
 
+export interface SimilarMemory {
+  id: string;
+  title: string;
+  similarity: number;
+  method: "vector" | "trigram";
+}
+
+const SIMILAR_VECTOR_WARN_THRESHOLD = 0.85;
+const SIMILAR_VECTOR_AUTO_THRESHOLD = 0.9;
+const SIMILAR_TRIGRAM_WARN_THRESHOLD = 0.45;
+const SIMILAR_TRIGRAM_AUTO_THRESHOLD = 0.72;
+
+async function findSimilarLessons(
+  client: PoolClient,
+  opts: {
+    scope: "workspace" | "user";
+    workspaceId: string;
+    userId: string;
+    title: string;
+    content: string;
+    embedding: number[] | null;
+    embeddingModel: string | null;
+    excludeId?: string;
+  },
+): Promise<SimilarMemory[]> {
+  const scopeParams: unknown[] = [opts.scope];
+  const scopeClauses: string[] = [
+    `scope = $1`,
+    `status = 'active'`,
+    `(expires_at IS NULL OR expires_at > now())`,
+  ];
+  if (opts.scope === "workspace") {
+    scopeClauses.push(`workspace_id = $${scopeParams.push(opts.workspaceId)}`);
+  } else {
+    scopeClauses.push(`owner_user_id = $${scopeParams.push(opts.userId)}`);
+  }
+  if (opts.excludeId) {
+    scopeClauses.push(`id <> $${scopeParams.push(opts.excludeId)}::uuid`);
+  }
+  const whereClause = scopeClauses.join(" AND ");
+
+  if (
+    opts.embedding &&
+    opts.embeddingModel &&
+    (await hasEmbeddingColumn(client))
+  ) {
+    const params = [...scopeParams];
+    const embParam = params.push(toVectorLiteral(opts.embedding));
+    const modelParam = params.push(opts.embeddingModel);
+    const thresholdParam = params.push(SIMILAR_VECTOR_WARN_THRESHOLD);
+
+    const res = await client.query<{
+      id: string;
+      title: string;
+      similarity: number;
+    }>(
+      `
+      SELECT
+        id,
+        title,
+        (1.0 - (embedding <=> $${embParam}::halfvec(1536)))::float8 AS similarity
+      FROM memories
+      WHERE ${whereClause}
+        AND embedding IS NOT NULL
+        AND embedding_model = $${modelParam}
+        AND (1.0 - (embedding <=> $${embParam}::halfvec(1536))) >= $${thresholdParam}
+      ORDER BY similarity DESC, updated_at DESC
+      LIMIT 3
+      `,
+      params,
+    );
+    return res.rows.map((r) => ({
+      id: String(r.id),
+      title: String(r.title),
+      similarity: Number(Number(r.similarity).toFixed(4)),
+      method: "vector" as const,
+    }));
+  }
+
+  if (await hasPgTrgm(client)) {
+    const params = [...scopeParams];
+    const titleParam = params.push(opts.title);
+    const combinedParam = params.push(
+      `${opts.title} ${opts.content}`.slice(0, 400),
+    );
+    const thresholdParam = params.push(SIMILAR_TRIGRAM_WARN_THRESHOLD);
+
+    const res = await client.query<{
+      id: string;
+      title: string;
+      similarity: number;
+    }>(
+      `
+      SELECT
+        id,
+        title,
+        GREATEST(
+          similarity(title, $${titleParam}),
+          similarity(left(title || ' ' || content, 400), $${combinedParam})
+        )::float8 AS similarity
+      FROM memories
+      WHERE ${whereClause}
+        AND GREATEST(
+          similarity(title, $${titleParam}),
+          similarity(left(title || ' ' || content, 400), $${combinedParam})
+        ) >= $${thresholdParam}
+      ORDER BY similarity DESC, updated_at DESC
+      LIMIT 3
+      `,
+      params,
+    );
+    return res.rows.map((r) => ({
+      id: String(r.id),
+      title: String(r.title),
+      similarity: Number(Number(r.similarity).toFixed(4)),
+      method: "trigram" as const,
+    }));
+  }
+
+  return [];
+}
+
 export async function upsertContext(
   pool: Pool,
   auth: AuthContext,
   rawInput: unknown,
   deps?: MemoryOpsDeps,
-): Promise<{ memory: Memory; created: boolean; revised: boolean }> {
+): Promise<{
+  memory: Memory;
+  created: boolean;
+  revised: boolean;
+  redacted_secrets?: string[];
+}> {
   requirePermission(auth, "write");
   const input: UpsertContextInput = UpsertContextInputSchema.parse(rawInput);
-  const hash = contentHash(input.title, input.content);
+  const expiresResolved = resolveExpiresAt(input.expires_at, input.ttl_seconds);
 
   return withTenantTx(pool, auth, async (client) => {
     const project = await resolveProject(client, auth, {
       project_slug: input.project_slug,
     });
-    const mode = await getWorkspaceEmbeddingsMode(client, auth.workspaceId);
+    const policy = await getWorkspacePolicy(client, auth.workspaceId);
+    const guarded = applySecretGuardrail(policy.secret_scan_mode, {
+      title: input.title,
+      content: input.content,
+    });
+    const hash = contentHash(guarded.title, guarded.content);
+
+    const mode = policy.embeddings_mode;
     let canEmbed = Boolean(deps?.embeddings && mode !== "none");
     if (canEmbed && deps?.quotas) {
       const embedQuota = await deps.quotas.check("monthly_embeddings", {
@@ -892,7 +1208,7 @@ export async function upsertContext(
       canEmbed = embedQuota.allowed;
     }
     const embedding = canEmbed
-      ? await maybeEmbedText(deps, mode, `${input.title}\n${input.content}`)
+      ? await maybeEmbedText(deps, mode, `${guarded.title}\n${guarded.content}`)
       : null;
 
     const existingRes = await client.query(
@@ -911,9 +1227,32 @@ export async function upsertContext(
 
     if (existing) {
       const mem = mapMemory(existing);
-      if (mem.content_hash === hash && mem.title === input.title) {
+      const isExpired =
+        mem.expires_at !== null && mem.expires_at.getTime() <= Date.now();
+      const nextMemoryType =
+        input.memory_type !== undefined ? input.memory_type : mem.memory_type;
+      const nextExpiresAt = expiresResolved.provided
+        ? expiresResolved.value
+        : isExpired
+          ? null
+          : mem.expires_at;
+
+      if (
+        !isExpired &&
+        mem.content_hash === hash &&
+        mem.title === guarded.title &&
+        mem.memory_type === nextMemoryType &&
+        sameDate(mem.expires_at, nextExpiresAt)
+      ) {
         await meterWrite(client, auth.workspaceId);
-        return { memory: mem, created: false, revised: false };
+        return {
+          memory: mem,
+          created: false,
+          revised: false,
+          ...(guarded.redactedRules.length > 0
+            ? { redacted_secrets: guarded.redactedRules }
+            : {}),
+        };
       }
 
       await client.query(
@@ -940,17 +1279,21 @@ export async function upsertContext(
           tags = $4,
           source_agent = $5,
           content_hash = $6,
+          memory_type = $7,
+          expires_at = $8,
           updated_at = now()
         WHERE id = $1
         RETURNING *
         `,
         [
           mem.id,
-          input.title,
-          input.content,
+          guarded.title,
+          guarded.content,
           input.tags,
           input.source_agent,
           hash,
+          nextMemoryType,
+          nextExpiresAt,
         ],
       );
       const memory = mapMemory(updated.rows[0] as Record<string, unknown>);
@@ -961,7 +1304,14 @@ export async function upsertContext(
         embeddingModelOrNull(deps, embedding),
       );
       await meterWrite(client, auth.workspaceId);
-      return { memory, created: false, revised: true };
+      return {
+        memory,
+        created: false,
+        revised: true,
+        ...(guarded.redactedRules.length > 0
+          ? { redacted_secrets: guarded.redactedRules }
+          : {}),
+      };
     }
 
     if (deps?.quotas) {
@@ -976,9 +1326,10 @@ export async function upsertContext(
       `
       INSERT INTO memories (
         scope, workspace_id, project_id, owner_user_id, logical_key,
-        title, content, tags, source_agent, content_hash
+        title, content, tags, source_agent, content_hash,
+        memory_type, expires_at
       ) VALUES (
-        'project', $1, $2, $3, $4, $5, $6, $7, $8, $9
+        'project', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
       )
       RETURNING *
       `,
@@ -987,11 +1338,13 @@ export async function upsertContext(
         project.id,
         auth.userId,
         input.key,
-        input.title,
-        input.content,
+        guarded.title,
+        guarded.content,
         input.tags,
         input.source_agent,
         hash,
+        input.memory_type ?? null,
+        expiresResolved.provided ? expiresResolved.value : null,
       ],
     );
     const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
@@ -1002,8 +1355,23 @@ export async function upsertContext(
       embeddingModelOrNull(deps, embedding),
     );
     await meterWrite(client, auth.workspaceId);
-    return { memory, created: true, revised: false };
+    return {
+      memory,
+      created: true,
+      revised: false,
+      ...(guarded.redactedRules.length > 0
+        ? { redacted_secrets: guarded.redactedRules }
+        : {}),
+    };
   });
+}
+
+export interface SaveLessonResult {
+  memory: Memory;
+  deduped: boolean;
+  similar_memories?: SimilarMemory[];
+  redacted_secrets?: string[];
+  superseded_id?: string;
 }
 
 async function insertLesson(
@@ -1011,12 +1379,19 @@ async function insertLesson(
   auth: AuthContext,
   input: SaveLessonInput,
   deps?: MemoryOpsDeps,
-): Promise<{ memory: Memory; deduped: boolean }> {
-  const hash = contentHash(input.title, input.content);
+): Promise<SaveLessonResult> {
   const scope = input.scope;
+  const expiresResolved = resolveExpiresAt(input.expires_at, input.ttl_seconds);
 
-  const run = async () =>
+  const run = async (): Promise<SaveLessonResult> =>
     withTenantTx(pool, auth, async (client) => {
+      const policy = await getWorkspacePolicy(client, auth.workspaceId);
+      const guarded = applySecretGuardrail(policy.secret_scan_mode, {
+        title: input.title,
+        content: input.content,
+      });
+      const hash = contentHash(guarded.title, guarded.content);
+
       const existing =
         scope === "workspace"
           ? await client.query(
@@ -1044,10 +1419,44 @@ async function insertLesson(
             );
 
       if (existing.rows[0]) {
+        const mem = mapMemory(existing.rows[0] as Record<string, unknown>);
+        const isExpired =
+          mem.expires_at !== null && mem.expires_at.getTime() <= Date.now();
+        if (isExpired) {
+          const revivedExpiresAt = expiresResolved.provided
+            ? expiresResolved.value
+            : null;
+          const revivedMemoryType =
+            input.memory_type !== undefined
+              ? input.memory_type
+              : mem.memory_type;
+          const revived = await client.query(
+            `
+            UPDATE memories SET
+              expires_at = $2,
+              memory_type = $3,
+              updated_at = now()
+            WHERE id = $1
+            RETURNING *
+            `,
+            [mem.id, revivedExpiresAt, revivedMemoryType],
+          );
+          await meterWrite(client, auth.workspaceId);
+          return {
+            memory: mapMemory(revived.rows[0] as Record<string, unknown>),
+            deduped: false,
+            ...(guarded.redactedRules.length > 0
+              ? { redacted_secrets: guarded.redactedRules }
+              : {}),
+          };
+        }
         await meterWrite(client, auth.workspaceId);
         return {
-          memory: mapMemory(existing.rows[0] as Record<string, unknown>),
+          memory: mem,
           deduped: true,
+          ...(guarded.redactedRules.length > 0
+            ? { redacted_secrets: guarded.redactedRules }
+            : {}),
         };
       }
 
@@ -1059,7 +1468,7 @@ async function insertLesson(
         });
       }
 
-      const mode = await getWorkspaceEmbeddingsMode(client, auth.workspaceId);
+      const mode = policy.embeddings_mode;
       let canEmbed = Boolean(deps?.embeddings && mode !== "none");
       if (canEmbed && deps?.quotas) {
         const embedQuota = await deps.quotas.check("monthly_embeddings", {
@@ -1070,7 +1479,55 @@ async function insertLesson(
         canEmbed = embedQuota.allowed;
       }
       const embedding = canEmbed
-        ? await maybeEmbedText(deps, mode, `${input.title}\n${input.content}`)
+        ? await maybeEmbedText(
+            deps,
+            mode,
+            `${guarded.title}\n${guarded.content}`,
+          )
+        : null;
+      const model = embeddingModelOrNull(deps, embedding);
+
+      let similar: SimilarMemory[] = [];
+      if (input.dedupe !== "off") {
+        similar = await findSimilarLessons(client, {
+          scope,
+          workspaceId: auth.workspaceId,
+          userId: auth.userId,
+          title: guarded.title,
+          content: guarded.content,
+          embedding,
+          embeddingModel: model,
+          excludeId: input.supersedes_id,
+        });
+      }
+
+      if (input.dedupe === "auto" && !input.supersedes_id && similar[0]) {
+        const top = similar[0];
+        const autoThreshold =
+          top.method === "vector"
+            ? SIMILAR_VECTOR_AUTO_THRESHOLD
+            : SIMILAR_TRIGRAM_AUTO_THRESHOLD;
+        if (top.similarity >= autoThreshold) {
+          const topRes = await client.query(
+            `SELECT * FROM memories WHERE id = $1 LIMIT 1`,
+            [top.id],
+          );
+          if (topRes.rows[0]) {
+            await meterWrite(client, auth.workspaceId);
+            return {
+              memory: mapMemory(topRes.rows[0] as Record<string, unknown>),
+              deduped: true,
+              similar_memories: similar,
+              ...(guarded.redactedRules.length > 0
+                ? { redacted_secrets: guarded.redactedRules }
+                : {}),
+            };
+          }
+        }
+      }
+
+      const nextExpiresAt = expiresResolved.provided
+        ? expiresResolved.value
         : null;
 
       const inserted =
@@ -1079,53 +1536,87 @@ async function insertLesson(
               `
               INSERT INTO memories (
                 scope, workspace_id, project_id, owner_user_id,
-                title, content, tags, source_agent, content_hash, pinned
+                title, content, tags, source_agent, content_hash, pinned,
+                memory_type, expires_at
               ) VALUES (
-                'workspace', $1, NULL, $2, $3, $4, $5, $6, $7, $8
+                'workspace', $1, NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10
               )
               RETURNING *
               `,
               [
                 auth.workspaceId,
                 auth.userId,
-                input.title,
-                input.content,
+                guarded.title,
+                guarded.content,
                 input.tags,
                 input.source_agent,
                 hash,
                 input.pinned,
+                input.memory_type ?? null,
+                nextExpiresAt,
               ],
             )
           : await client.query(
               `
               INSERT INTO memories (
                 scope, workspace_id, project_id, owner_user_id,
-                title, content, tags, source_agent, content_hash, pinned
+                title, content, tags, source_agent, content_hash, pinned,
+                memory_type, expires_at
               ) VALUES (
-                'user', NULL, NULL, $1, $2, $3, $4, $5, $6, $7
+                'user', NULL, NULL, $1, $2, $3, $4, $5, $6, $7, $8, $9
               )
               RETURNING *
               `,
               [
                 auth.userId,
-                input.title,
-                input.content,
+                guarded.title,
+                guarded.content,
                 input.tags,
                 input.source_agent,
                 hash,
                 input.pinned,
+                input.memory_type ?? null,
+                nextExpiresAt,
               ],
             );
 
       const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
-      await storeEmbeddingIfPossible(
-        client,
-        memory.id,
-        embedding,
-        embeddingModelOrNull(deps, embedding),
-      );
+      await storeEmbeddingIfPossible(client, memory.id, embedding, model);
+
+      let supersededId: string | undefined;
+      if (input.supersedes_id) {
+        const supRes = await client.query<{ id: string }>(
+          `
+          UPDATE memories SET
+            status = 'superseded',
+            superseded_by = $2,
+            updated_at = now()
+          WHERE id = $1
+            AND status = 'active'
+          RETURNING id
+          `,
+          [input.supersedes_id, memory.id],
+        );
+        if (!supRes.rows[0]) {
+          throw new EngramError(
+            "not_found",
+            "Superseded memory not found or not active",
+            404,
+          );
+        }
+        supersededId = String(supRes.rows[0].id);
+      }
+
       await meterWrite(client, auth.workspaceId);
-      return { memory, deduped: false };
+      return {
+        memory,
+        deduped: false,
+        ...(similar.length > 0 ? { similar_memories: similar } : {}),
+        ...(guarded.redactedRules.length > 0
+          ? { redacted_secrets: guarded.redactedRules }
+          : {}),
+        ...(supersededId ? { superseded_id: supersededId } : {}),
+      };
     });
 
   // RLS enforces allow_user_write for scope=user. App must not soft-block —
@@ -1154,7 +1645,7 @@ export async function saveLesson(
   auth: AuthContext,
   rawInput: unknown,
   deps?: MemoryOpsDeps,
-): Promise<{ memory: Memory; deduped: boolean }> {
+): Promise<SaveLessonResult> {
   requirePermission(auth, "write");
   const input: SaveLessonInput = SaveLessonInputSchema.parse(rawInput);
   return insertLesson(pool, auth, input, deps);
@@ -1166,16 +1657,40 @@ export async function savePersonalLesson(
   auth: AuthContext,
   rawInput: unknown,
   deps?: MemoryOpsDeps,
-): Promise<{ memory: Memory; deduped: boolean }> {
+): Promise<SaveLessonResult> {
   requirePermission(auth, "write");
   const fields: SavePersonalLessonInput =
     SavePersonalLessonInputSchema.parse(rawInput);
   return insertLesson(
     pool,
     auth,
-    { ...fields, scope: "user" },
+    { ...fields, scope: "user", dedupe: "warn" },
     deps,
   );
+}
+
+export async function archiveExpiredMemories(
+  pool: Pool,
+  auth: AuthContext,
+): Promise<{ archived_count: number }> {
+  requirePermission(auth, "write");
+  return withTenantTx(pool, auth, async (client) => {
+    const res = await client.query(
+      `
+      UPDATE memories SET
+        status = 'archived',
+        updated_at = now()
+      WHERE status = 'active'
+        AND expires_at IS NOT NULL
+        AND expires_at <= now()
+      `,
+    );
+    const archived_count = res.rowCount ?? 0;
+    if (archived_count > 0) {
+      await meterWrite(client, auth.workspaceId);
+    }
+    return { archived_count };
+  });
 }
 
 export async function archiveMemory(
@@ -1399,6 +1914,7 @@ export const memoryOps = {
   saveLesson,
   savePersonalLesson,
   archive: archiveMemory,
+  archiveExpired: archiveExpiredMemories,
   projectList,
   projectUpsert,
 };

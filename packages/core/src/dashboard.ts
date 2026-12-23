@@ -31,8 +31,10 @@ import {
 } from "./dashboard-schemas.js";
 import { contentHash, sha256Hex } from "./hash.js";
 import { meterRead, meterWrite } from "./metering.js";
+import { applySecretGuardrail } from "./secrets.js";
 import { withTenantTx } from "./tenant.js";
 import {
+  getWorkspacePolicy,
   hasEmbeddingColumn,
   mapMemory,
   mapProjectSummary,
@@ -44,6 +46,8 @@ import {
   type EmbeddingsMode,
   type MemberRole,
   type Memory,
+  type MemoryType,
+  type SecretScanMode,
   type Workspace,
 } from "./types.js";
 
@@ -69,6 +73,7 @@ export interface WorkspaceSummary {
   name: string;
   plan: string;
   embeddings_mode: EmbeddingsMode;
+  secret_scan_mode: SecretScanMode;
   allow_personal_lessons_overlay: boolean;
   external_org_id: string | null;
   created_at: Date;
@@ -110,6 +115,7 @@ function mapWorkspace(row: Record<string, unknown>): WorkspaceSummary {
     name: String(row.name),
     plan: String(row.plan),
     embeddings_mode: row.embeddings_mode as EmbeddingsMode,
+    secret_scan_mode: (row.secret_scan_mode as SecretScanMode) ?? "block",
     allow_personal_lessons_overlay: Boolean(row.allow_personal_lessons_overlay),
     external_org_id: (row.external_org_id as string | null) ?? null,
     created_at: new Date(row.created_at as string | Date),
@@ -525,6 +531,10 @@ export async function listMemories(
       clauses.push(`m.status = $${params.length}`);
     }
 
+    if (!input.include_expired) {
+      clauses.push(`(m.expires_at IS NULL OR m.expires_at > now())`);
+    }
+
     if (projectId) {
       params.push(projectId);
       clauses.push(`m.project_id = $${params.length}`);
@@ -533,6 +543,25 @@ export async function listMemories(
     if (input.tags && input.tags.length > 0) {
       params.push(input.tags);
       clauses.push(`m.tags && $${params.length}::text[]`);
+    }
+
+    if (input.memory_type) {
+      params.push(input.memory_type);
+      clauses.push(`m.memory_type = $${params.length}`);
+    }
+
+    if (input.stale_days !== undefined) {
+      params.push(input.stale_days);
+      clauses.push(
+        `GREATEST(m.updated_at, COALESCE(m.last_hit_at, m.updated_at)) < now() - ($${params.length}::int * interval '1 day')`,
+      );
+    }
+
+    if (input.expiring_within_days !== undefined) {
+      params.push(input.expiring_within_days);
+      clauses.push(
+        `m.expires_at IS NOT NULL AND m.expires_at > now() AND m.expires_at <= now() + ($${params.length}::int * interval '1 day')`,
+      );
     }
 
     if (input.query) {
@@ -595,7 +624,7 @@ export async function updateMemory(
   pool: Pool,
   auth: AuthContext,
   rawInput: unknown,
-): Promise<{ memory: Memory }> {
+): Promise<{ memory: Memory; redacted_secrets?: string[] }> {
   requirePermission(auth, "write");
   const input: UpdateMemoryInput = UpdateMemoryInputSchema.parse(rawInput);
 
@@ -612,14 +641,43 @@ export async function updateMemory(
       assertProjectAllowed(auth, String(prev.project_id));
     }
 
-    const title =
+    const rawTitle =
       input.title !== undefined ? input.title : String(prev.title);
-    const content =
+    const rawContent =
       input.content !== undefined ? input.content : String(prev.content);
+    const contentChanged =
+      input.title !== undefined || input.content !== undefined;
+
+    let title = rawTitle;
+    let content = rawContent;
+    let redactedRules: string[] = [];
+    if (contentChanged) {
+      const policy = await getWorkspacePolicy(client, auth.workspaceId);
+      const guarded = applySecretGuardrail(policy.secret_scan_mode, {
+        title: rawTitle,
+        content: rawContent,
+      });
+      title = guarded.title;
+      content = guarded.content;
+      redactedRules = guarded.redactedRules;
+    }
+
     const tags =
       input.tags !== undefined ? input.tags : ((prev.tags as string[]) ?? []);
     const pinned =
       input.pinned !== undefined ? input.pinned : Boolean(prev.pinned);
+    const memoryType =
+      input.memory_type !== undefined
+        ? input.memory_type
+        : ((prev.memory_type as MemoryType | null) ?? null);
+    const expiresAt =
+      input.expires_at !== undefined
+        ? input.expires_at === null
+          ? null
+          : new Date(input.expires_at)
+        : prev.expires_at
+          ? new Date(prev.expires_at as string | Date)
+          : null;
     const hash = contentHash(title, content);
 
     const res = await client.query(
@@ -629,18 +687,32 @@ export async function updateMemory(
         content = $3,
         tags = $4::text[],
         pinned = $5,
-        content_hash = $6,
+        memory_type = $6,
+        expires_at = $7,
+        content_hash = $8,
         updated_at = now()
       WHERE id = $1
       RETURNING *
       `,
-      [input.memory_id, title, content, tags, pinned, hash],
+      [
+        input.memory_id,
+        title,
+        content,
+        tags,
+        pinned,
+        memoryType,
+        expiresAt,
+        hash,
+      ],
     );
     if (!res.rows[0]) {
       throw new EngramError("not_found", "Memory not found", 404);
     }
     await meterWrite(client, auth.workspaceId);
-    return { memory: mapMemory(res.rows[0] as Record<string, unknown>) };
+    return {
+      memory: mapMemory(res.rows[0] as Record<string, unknown>),
+      ...(redactedRules.length > 0 ? { redacted_secrets: redactedRules } : {}),
+    };
   });
 }
 
@@ -833,7 +905,7 @@ export async function getWorkspace(
     const res = await client.query(
       `
       SELECT
-        id, slug, name, plan, embeddings_mode,
+        id, slug, name, plan, embeddings_mode, secret_scan_mode,
         allow_personal_lessons_overlay, external_org_id, created_at
       FROM workspaces
       WHERE id = $1
@@ -866,16 +938,18 @@ export async function updateWorkspace(
       `
       UPDATE workspaces SET
         embeddings_mode = COALESCE($2, embeddings_mode),
-        allow_personal_lessons_overlay = COALESCE($3, allow_personal_lessons_overlay)
+        allow_personal_lessons_overlay = COALESCE($3, allow_personal_lessons_overlay),
+        secret_scan_mode = COALESCE($4, secret_scan_mode)
       WHERE id = $1
       RETURNING
-        id, slug, name, plan, embeddings_mode,
+        id, slug, name, plan, embeddings_mode, secret_scan_mode,
         allow_personal_lessons_overlay, external_org_id, created_at
       `,
       [
         auth.workspaceId,
         input.embeddings_mode ?? null,
         input.allow_personal_lessons_overlay ?? null,
+        input.secret_scan_mode ?? null,
       ],
     );
     if (!res.rows[0]) {

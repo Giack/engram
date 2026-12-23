@@ -96,7 +96,27 @@ export function rankProjectCandidates(projectMemories: Memory[]): Candidate[] {
 }
 
 /**
- * Rank lessons: pinned DESC, then relevance score DESC, then updated_at DESC.
+ * Recency / usage decay multiplier in [0.7, 1.0].
+ * Uses the fresher of `updatedAt` and `lastHitAt` so frequently-used
+ * memories stay warm even when not edited.
+ */
+export function recencyDecayFactor(
+  updatedAt: Date,
+  lastHitAt: Date | null,
+  now: Date = new Date(),
+  halfLifeDays = 60,
+): number {
+  const lastActiveMs = Math.max(
+    updatedAt.getTime(),
+    lastHitAt ? lastHitAt.getTime() : 0,
+  );
+  const ageDays = Math.max(0, (now.getTime() - lastActiveMs) / 86_400_000);
+  return 0.7 + 0.3 * Math.exp(-Math.LN2 * (ageDays / halfLifeDays));
+}
+
+/**
+ * Rank lessons: pinned DESC, then decay-weighted relevance score DESC,
+ * then updated_at DESC.
  * `relevanceScore` is RRF/ts_rank when task_hint is present, else tag overlap.
  */
 export function rankLessonCandidates(
@@ -104,15 +124,21 @@ export function rankLessonCandidates(
   opts: {
     relevanceTags: string[];
     relevanceScores?: Map<string, number>;
+    now?: Date;
   },
 ): Candidate[] {
+  const now = opts.now ?? new Date();
   return lessons
     .map((memory) => {
       const overlap = tagOverlapCount(memory.tags, opts.relevanceTags);
       const scored = opts.relevanceScores?.get(memory.id);
-      const score =
-        (memory.pinned ? 1_000_000 : 0) +
-        (scored != null ? scored * 1000 : overlap);
+      const baseRelevance = scored != null ? scored * 1000 : overlap;
+      const decay = recencyDecayFactor(
+        memory.updated_at,
+        memory.last_hit_at,
+        now,
+      );
+      const score = (memory.pinned ? 1_000_000 : 0) + baseRelevance * decay;
       return { memory, score };
     })
     .sort((a, b) => {

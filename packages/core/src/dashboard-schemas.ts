@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  ExpiresAtInputSchema,
   LogicalKeySchema,
   ProjectSlugSchema,
   TagsListSchema,
@@ -8,6 +9,8 @@ import {
   EmbeddingsModeSchema,
   MemberRoleSchema,
   MemoryScopeSchema,
+  MemoryTypeSchema,
+  SecretScanModeSchema,
   UuidSchema,
 } from "./types.js";
 
@@ -29,6 +32,10 @@ export const ListMemoriesInputSchema = z
       .default(["project", "workspace", "user"]),
     tags: TagsListSchema.optional(),
     query: z.string().min(1).max(500).optional(),
+    memory_type: MemoryTypeSchema.optional(),
+    include_expired: z.boolean().default(false),
+    stale_days: z.number().int().min(1).max(3650).optional(),
+    expiring_within_days: z.number().int().min(1).max(365).optional(),
     status: z
       .enum(["active", "archived", "superseded", "all"])
       .default("active"),
@@ -46,6 +53,8 @@ export const UpdateMemoryInputSchema = z
     content: z.string().min(1).max(8000).optional(),
     tags: TagsListSchema.optional(),
     pinned: z.boolean().optional(),
+    memory_type: MemoryTypeSchema.nullable().optional(),
+    expires_at: ExpiresAtInputSchema,
   })
   .strict()
   .refine(
@@ -53,7 +62,9 @@ export const UpdateMemoryInputSchema = z
       v.title !== undefined ||
       v.content !== undefined ||
       v.tags !== undefined ||
-      v.pinned !== undefined,
+      v.pinned !== undefined ||
+      v.memory_type !== undefined ||
+      v.expires_at !== undefined,
     { message: "at least one field to update is required" },
   );
 
@@ -95,12 +106,14 @@ export const UpdateWorkspaceInputSchema = z
   .object({
     embeddings_mode: EmbeddingsModeSchema.optional(),
     allow_personal_lessons_overlay: z.boolean().optional(),
+    secret_scan_mode: SecretScanModeSchema.optional(),
   })
   .strict()
   .refine(
     (v) =>
       v.embeddings_mode !== undefined ||
-      v.allow_personal_lessons_overlay !== undefined,
+      v.allow_personal_lessons_overlay !== undefined ||
+      v.secret_scan_mode !== undefined,
     { message: "at least one workspace setting is required" },
   );
 

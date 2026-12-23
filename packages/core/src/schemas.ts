@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MemoryScopeSchema, UuidSchema } from "./types.js";
+import { MemoryScopeSchema, MemoryTypeSchema, UuidSchema } from "./types.js";
 
 /** Logical key for project context: lowercase path-like segments. */
 export const LogicalKeySchema = z
@@ -36,6 +36,12 @@ export type TagsList = z.infer<typeof TagsListSchema>;
 
 const TitleSchema = z.string().min(3).max(140);
 
+export const IsoTimestampSchema = z.string().datetime({ offset: true });
+export const ExpiresAtInputSchema = IsoTimestampSchema.nullable().optional();
+export const TtlSecondsSchema = z.number().int().min(60).max(31_536_000).optional();
+export const DedupeModeSchema = z.enum(["warn", "auto", "off"]);
+export type DedupeMode = z.infer<typeof DedupeModeSchema>;
+
 export const GetBriefInputSchema = z
   .object({
     project_slug: z.string().min(1).optional(),
@@ -67,6 +73,10 @@ export const SearchInputSchema = z.object({
     .min(1)
     .default(["project", "workspace", "user"]),
   tags: TagsListSchema.optional(),
+  memory_type: MemoryTypeSchema.optional(),
+  updated_after: IsoTimestampSchema.optional(),
+  updated_before: IsoTimestampSchema.optional(),
+  include_expired: z.boolean().default(false),
   limit: z.number().int().min(1).max(25).default(10),
 });
 
@@ -96,6 +106,9 @@ export const UpsertContextInputSchema = z.object({
   content: z.string().min(1).max(8000),
   tags: TagsListSchema.default([]),
   source_agent: z.string().min(1),
+  memory_type: MemoryTypeSchema.nullable().optional(),
+  expires_at: ExpiresAtInputSchema,
+  ttl_seconds: TtlSecondsSchema,
 });
 
 export type UpsertContextInput = z.infer<typeof UpsertContextInputSchema>;
@@ -112,6 +125,11 @@ const LessonFieldsSchema = z.object({
   }),
   source_agent: z.string().min(1),
   pinned: z.boolean().default(false),
+  memory_type: MemoryTypeSchema.nullable().optional(),
+  expires_at: ExpiresAtInputSchema,
+  ttl_seconds: TtlSecondsSchema,
+  dedupe: DedupeModeSchema.default("warn"),
+  supersedes_id: UuidSchema.optional(),
 });
 
 export const SaveLessonInputSchema = LessonFieldsSchema.extend({

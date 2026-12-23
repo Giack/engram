@@ -55,6 +55,7 @@ function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
     if (schema._def.checks) {
       for (const c of schema._def.checks) {
         if (c.kind === "uuid") out["format"] = "uuid";
+        if (c.kind === "datetime") out["format"] = "date-time";
         if (c.kind === "min") out["minLength"] = c.value;
         if (c.kind === "max") out["maxLength"] = c.value;
         if (c.kind === "regex") out["pattern"] = c.regex.source;
@@ -111,7 +112,7 @@ export const TOOL_DEFINITIONS: ToolDef[] = [
   {
     name: "memory_search",
     description:
-      "Hybrid search (FTS + optional halfvec RRF) across project/workspace/user scopes. Required query; optional project_slug, scopes, tags, limit.",
+      "Hybrid search (FTS + optional halfvec RRF with recency decay) across project/workspace/user scopes. Required query; optional project_slug, scopes, tags, memory_type, updated_after/updated_before, include_expired, limit.",
     inputSchema: zodToJsonSchema(SearchInputSchema),
   },
   {
@@ -123,13 +124,13 @@ export const TOOL_DEFINITIONS: ToolDef[] = [
   {
     name: "memory_upsert_context",
     description:
-      "Idempotent project context upsert by key (handoff/latest for session handoffs). Identical content is a no-op.",
+      "Idempotent project context upsert by key (handoff/latest for session handoffs). Optional memory_type, expires_at or ttl_seconds. Identical content is a no-op; secret guardrail enforced.",
     inputSchema: zodToJsonSchema(UpsertContextInputSchema),
   },
   {
     name: "memory_save_lesson",
     description:
-      "Save a lesson (tags min 1). scope=workspace (default) for team knowledge; scope=user for personal prefs (requires allow_user_lessons_write). Optional pinned.",
+      "Save a lesson (tags min 1). scope=workspace (default) or user (RLS-enforced). Optional pinned, memory_type, expires_at/ttl_seconds, dedupe (warn|auto|off), supersedes_id. Returns similar_memories on near-duplicates.",
     inputSchema: zodToJsonSchema(SaveLessonInputSchema),
   },
   {
