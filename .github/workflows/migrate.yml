@@ -1,11 +1,8 @@
 name: Migrate
 
+# Automatic production migrations are disabled in the public OSS repository.
+# Forks that configure a DATABASE_URL secret can run migrations manually below.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "db/migrations/**"
-      - ".github/workflows/migrate.yml"
   workflow_dispatch:
 
 permissions:
