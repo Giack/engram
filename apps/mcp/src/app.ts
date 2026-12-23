@@ -6,6 +6,8 @@ import {
   wwwAuthenticateResourceMetadata,
   type EmbeddingProvider,
   type OauthConfig,
+  type QuotaEnforcer,
+  type RateLimiter,
 } from "@engram/core";
 import {
   checkPostgresHealth,
@@ -25,6 +27,10 @@ export interface CreateAppOptions {
    * `null` → force API-key-only (no metadata / JWT).
    */
   oauth?: OauthConfig | null;
+  /** Optional cloud rate limiter (`undefined` → edition default, `null` → disable). */
+  rateLimiter?: RateLimiter | null;
+  /** Optional cloud quota enforcer (`undefined` → edition default, `null` → disable). */
+  quotas?: QuotaEnforcer | null;
 }
 
 function resolveOauth(
@@ -122,15 +128,17 @@ export function createApp(opts: CreateAppOptions): Hono {
         skillsRoot,
         embeddings: opts.embeddings,
         oauth,
+        rateLimiter: opts.rateLimiter,
+        quotas: opts.quotas,
       },
     );
 
     if (result.status === 202) {
-      return c.body(null, 202);
+      return c.body(null, 202, result.headers);
     }
 
     if (result.status === 401) {
-      const headers: Record<string, string> = {};
+      const headers: Record<string, string> = { ...(result.headers ?? {}) };
       if (oauth) {
         headers["WWW-Authenticate"] = wwwAuthenticateResourceMetadata(
           new URL(c.req.url).origin,
@@ -140,10 +148,18 @@ export function createApp(opts: CreateAppOptions): Hono {
     }
 
     if (result.status === 403) {
-      return c.json(result.response, 403);
+      return c.json(result.response, 403, result.headers);
     }
 
-    return c.json(result.response, result.status as 200 | 400 | 500);
+    if (result.status === 429) {
+      return c.json(result.response, 429, result.headers);
+    }
+
+    return c.json(
+      result.response,
+      result.status as 200 | 400 | 500,
+      result.headers,
+    );
   });
 
   // Optional GET on /mcp for Streamable HTTP probe (stateless: no SSE stream).

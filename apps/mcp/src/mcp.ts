@@ -4,13 +4,18 @@ import {
   GetBriefInputSchema,
   GetMemoriesInputSchema,
   authenticateBearer,
+  createDefaultQuotaEnforcer,
+  createDefaultRateLimiter,
   formatBriefMarkdown,
   formatMemoriesMarkdown,
   memoryOps,
+  rateLimitHeaders,
   type AuthContext,
   type EmbeddingProvider,
   type MemoryOpsDeps,
   type OauthConfig,
+  type QuotaEnforcer,
+  type RateLimiter,
 } from "@engram/core";
 import { SERVER_INSTRUCTIONS, TOOL_DEFINITIONS } from "./tools.js";
 import {
@@ -157,13 +162,21 @@ export interface McpHandlerOptions {
   embeddings?: EmbeddingProvider | null;
   /** Dual-auth OAuth config (null/undefined = API-key only). */
   oauth?: OauthConfig | null;
+  /** Optional cloud rate limiter (`undefined` → edition default, `null` → disable). */
+  rateLimiter?: RateLimiter | null;
+  /** Optional cloud quota enforcer (`undefined` → edition default, `null` → disable). */
+  quotas?: QuotaEnforcer | null;
 }
 
 export async function handleJsonRpc(
   body: JsonRpcRequest,
   authorization: string | undefined,
   opts: McpHandlerOptions,
-): Promise<{ status: number; response: JsonRpcResponse | null }> {
+): Promise<{
+  status: number;
+  response: JsonRpcResponse | null;
+  headers?: Record<string, string>;
+}> {
   const id = (body.id ?? null) as JsonRpcId;
   const isNotification = body.id === undefined;
 
@@ -196,6 +209,35 @@ export async function handleJsonRpc(
     throw err;
   }
 
+  const limiter =
+    opts.rateLimiter === undefined
+      ? createDefaultRateLimiter()
+      : opts.rateLimiter;
+  let rlHeaders: Record<string, string> = {};
+  if (limiter) {
+    const rl = await limiter.consume({
+      tenantId: auth.workspaceId,
+      bucket: "mcp",
+    });
+    rlHeaders = rateLimitHeaders(rl);
+    if (!rl.allowed) {
+      return {
+        status: 429,
+        headers: rlHeaders,
+        response: fail(id, -32029, "Rate limit exceeded", {
+          code: "rate_limited",
+          retry_after_seconds: rl.retryAfterSeconds,
+        }),
+      };
+    }
+  }
+
+  const withHeaders = (res: {
+    status: number;
+    response: JsonRpcResponse | null;
+  }) =>
+    Object.keys(rlHeaders).length > 0 ? { ...res, headers: rlHeaders } : res;
+
   const skillsRoot = opts.skillsRoot ?? defaultSkillsRoot();
 
   try {
@@ -222,37 +264,51 @@ export async function handleJsonRpc(
           },
           instructions: SERVER_INSTRUCTIONS,
         };
-        return { status: 200, response: ok(id, result) };
+        return withHeaders({ status: 200, response: ok(id, result) });
       }
 
       case "notifications/initialized":
       case "notifications/cancelled":
-        return { status: 202, response: null };
+        return withHeaders({ status: 202, response: null });
 
       case "ping":
-        return { status: 200, response: ok(id, {}) };
+        return withHeaders({ status: 200, response: ok(id, {}) });
 
       case "tools/list":
-        return {
+        return withHeaders({
           status: 200,
           response: ok(id, { tools: TOOL_DEFINITIONS }),
-        };
+        });
 
       case "tools/call": {
         const params = body.params ?? {};
         const name = String(params["name"] ?? "");
         const args = params["arguments"] ?? {};
         try {
-          const deps: MemoryOpsDeps = { embeddings: opts.embeddings ?? null };
+          const quotas =
+            opts.quotas === undefined
+              ? createDefaultQuotaEnforcer()
+              : opts.quotas;
+          if (quotas) {
+            await quotas.assert("monthly_tool_calls", {
+              workspaceId: auth.workspaceId,
+              userId: auth.userId,
+              pool: opts.pool,
+            });
+          }
+          const deps: MemoryOpsDeps = {
+            embeddings: opts.embeddings ?? null,
+            quotas,
+          };
           const result = await callTool(opts.pool, auth, name, args, deps);
-          return { status: 200, response: ok(id, result) };
+          return withHeaders({ status: 200, response: ok(id, result) });
         } catch (err) {
-          return { status: 200, response: ok(id, toolError(err)) };
+          return withHeaders({ status: 200, response: ok(id, toolError(err)) });
         }
       }
 
       case "resources/list":
-        return {
+        return withHeaders({
           status: 200,
           response: ok(id, {
             resources: [
@@ -265,18 +321,18 @@ export async function handleJsonRpc(
               },
             ],
           }),
-        };
+        });
 
       case "resources/read": {
         const uri = String((body.params ?? {})["uri"] ?? "");
         const resource = readSkillResource(uri, skillsRoot);
         if (!resource) {
-          return {
+          return withHeaders({
             status: 200,
             response: fail(id, -32002, `Resource not found: ${uri}`),
-          };
+          });
         }
-        return {
+        return withHeaders({
           status: 200,
           response: ok(id, {
             contents: [
@@ -287,39 +343,39 @@ export async function handleJsonRpc(
               },
             ],
           }),
-        };
+        });
       }
 
       case "skills/list":
-        return {
+        return withHeaders({
           status: 200,
           response: ok(id, listSkills(skillsRoot)),
-        };
+        });
 
       case "skills/get": {
         const uri = String((body.params ?? {})["uri"] ?? "");
         const skill = getSkill(uri, skillsRoot);
         if (!skill) {
-          return {
+          return withHeaders({
             status: 200,
             response: fail(id, -32002, `Skill not found: ${uri}`),
-          };
+          });
         }
-        return { status: 200, response: ok(id, { skill }) };
+        return withHeaders({ status: 200, response: ok(id, { skill }) });
       }
 
       default:
         if (isNotification) {
-          return { status: 202, response: null };
+          return withHeaders({ status: 202, response: null });
         }
-        return {
+        return withHeaders({
           status: 200,
           response: fail(id, -32601, `Method not found: ${body.method}`),
-        };
+        });
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { status: 500, response: fail(id, -32603, message) };
+    return withHeaders({ status: 500, response: fail(id, -32603, message) });
   }
 }
 

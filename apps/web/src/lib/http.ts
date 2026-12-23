@@ -8,9 +8,14 @@ export function jsonOk<T>(body: T, status = 200): NextResponse {
 
 export function jsonError(err: unknown): NextResponse {
   if (err instanceof EngramError) {
+    const detail = err.causeDetail as { headers?: Record<string, string> } | undefined;
+    const headers =
+      detail && typeof detail === "object" && detail.headers
+        ? detail.headers
+        : undefined;
     return NextResponse.json(
       { error: { code: err.code, message: err.message } },
-      { status: err.status },
+      headers ? { status: err.status, headers } : { status: err.status },
     );
   }
   if (err instanceof ZodError) {

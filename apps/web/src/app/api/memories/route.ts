@@ -9,6 +9,7 @@ import {
   memoryOps,
 } from "@engram/core";
 import { getAppPool } from "@/lib/db";
+import { enforceApiRateLimit } from "@/lib/extensions";
 import { jsonError, jsonOk } from "@/lib/http";
 import { requireDashboardAuth } from "@/lib/session";
 
@@ -17,6 +18,7 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request): Promise<Response> {
   try {
     const { authContext } = await requireDashboardAuth();
+    await enforceApiRateLimit(authContext.workspaceId);
     const url = new URL(req.url);
     const scopesRaw = url.searchParams.get("scopes");
     const scopes = scopesRaw
@@ -58,6 +60,7 @@ export async function GET(req: Request): Promise<Response> {
 export async function POST(req: Request): Promise<Response> {
   try {
     const { authContext } = await requireDashboardAuth();
+    await enforceApiRateLimit(authContext.workspaceId);
     const body = (await req.json()) as { kind?: string } & Record<
       string,
       unknown
