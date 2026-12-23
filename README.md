@@ -199,12 +199,19 @@ See [SECURITY.md](SECURITY.md) for vulnerability reporting.
 
 ## Deploy on Vercel
 
-Deploy as two Vercel projects from the same monorepo (Node.js 22.x):
+Deploy as two Vercel projects from the same monorepo (Node.js 22.x) sharing one PostgreSQL database (`pgvector`):
 
-1. **MCP Server (`apps/mcp`)** — Root Directory `apps/mcp`, Framework `Other`, env: `DATABASE_APP_URL`, `AUTH_MODE=dual`, `OAUTH_ISSUER=https://engram-web.example.com`, `OAUTH_JWKS_URL=https://engram-web.example.com/api/auth/jwks`, `MCP_RESOURCE_URL=https://engram.example.com/mcp`.
-2. **Web Dashboard & OAuth AS (`apps/web`)** — Root Directory `apps/web`, Framework `Next.js`, env: `DATABASE_APP_URL`, optional `DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL=https://engram-web.example.com`, `NEXT_PUBLIC_APP_URL=https://engram-web.example.com`, `OAUTH_ISSUER=https://engram-web.example.com`, `MCP_RESOURCE_URL=https://engram.example.com/mcp`.
+| Service | Root Directory | Framework | One-Click Deploy |
+| --- | --- | --- | --- |
+| **MCP Server** | `apps/mcp` | `Other` | [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FGiack%2Fengram&root-directory=apps%2Fmcp&project-name=engram-mcp&repository-name=engram&env=DATABASE_APP_URL%2CAUTH_MODE%2COAUTH_ISSUER%2COAUTH_JWKS_URL%2CMCP_RESOURCE_URL&envDescription=PostgreSQL+non-superuser+app+URL+and+OAuth+2.1+settings+for+the+Engram+MCP+server&envLink=https%3A%2F%2Fgithub.com%2FGiack%2Fengram%23environment-variables) |
+| **Web Dashboard & OAuth 2.1 AS** | `apps/web` | `Next.js` | [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FGiack%2Fengram&root-directory=apps%2Fweb&project-name=engram-web&repository-name=engram&env=DATABASE_APP_URL%2CDATABASE_URL%2CBETTER_AUTH_SECRET%2CBETTER_AUTH_URL%2CNEXT_PUBLIC_APP_URL%2COAUTH_ISSUER%2CMCP_RESOURCE_URL%2CALLOW_SIGNUPS&envDescription=PostgreSQL+URLs%2C+Better+Auth+secret%2C+and+public+origins+for+the+Engram+Web+Dashboard+and+OAuth+2.1+AS&envLink=https%3A%2F%2Fgithub.com%2FGiack%2Fengram%23environment-variables) |
 
-Apply migrations with `pnpm db:migrate` (or `.github/workflows/migrate.yml`).
+1. **MCP Server (`apps/mcp`)** — env: `DATABASE_APP_URL`, `AUTH_MODE=dual`, `OAUTH_ISSUER=https://engram-web.example.com`, `OAUTH_JWKS_URL=https://engram-web.example.com/api/auth/jwks`, `MCP_RESOURCE_URL=https://engram.example.com/mcp`.
+2. **Web Dashboard & OAuth AS (`apps/web`)** — env: `DATABASE_APP_URL`, optional `DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL=https://engram-web.example.com`, `NEXT_PUBLIC_APP_URL=https://engram-web.example.com`, `OAUTH_ISSUER=https://engram-web.example.com`, `MCP_RESOURCE_URL=https://engram.example.com/mcp`, `ALLOW_SIGNUPS=true`.
+
+> **Tip:** Both buttons clone the full monorepo so `cd ../..` workspace builds work out of the box. After deploying the first app, you can either import your newly cloned repository a second time with the other Root Directory or use the second button.
+
+Apply database migrations with `pnpm db:migrate` (or trigger `.github/workflows/migrate.yml` manually via `workflow_dispatch` after setting your `DATABASE_URL` GitHub Actions secret).
 
 ## Local Development & Tests
 
