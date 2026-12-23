@@ -20,6 +20,7 @@ import {
   normalizeRepoUrlSql,
 } from "./hash.js";
 import { meterRead, meterWrite } from "./metering.js";
+import type { QuotaEnforcer } from "./quotas.js";
 import {
   ArchiveInputSchema,
   GetBriefInputSchema,
@@ -86,6 +87,8 @@ function isUniqueViolation(err: unknown, constraint?: string): boolean {
 export interface MemoryOpsDeps {
   /** Injected embedder; null disables vector path even when mode !== none. */
   embeddings?: EmbeddingProvider | null;
+  /** Optional cloud quota enforcer; undefined / NoopQuotaEnforcer skips all checks. */
+  quotas?: QuotaEnforcer | null;
 }
 
 export function mapMemory(row: Record<string, unknown>): Memory {
@@ -879,11 +882,18 @@ export async function upsertContext(
       project_slug: input.project_slug,
     });
     const mode = await getWorkspaceEmbeddingsMode(client, auth.workspaceId);
-    const embedding = await maybeEmbedText(
-      deps,
-      mode,
-      `${input.title}\n${input.content}`,
-    );
+    let canEmbed = Boolean(deps?.embeddings && mode !== "none");
+    if (canEmbed && deps?.quotas) {
+      const embedQuota = await deps.quotas.check("monthly_embeddings", {
+        workspaceId: auth.workspaceId,
+        userId: auth.userId,
+        client,
+      });
+      canEmbed = embedQuota.allowed;
+    }
+    const embedding = canEmbed
+      ? await maybeEmbedText(deps, mode, `${input.title}\n${input.content}`)
+      : null;
 
     const existingRes = await client.query(
       `
@@ -952,6 +962,14 @@ export async function upsertContext(
       );
       await meterWrite(client, auth.workspaceId);
       return { memory, created: false, revised: true };
+    }
+
+    if (deps?.quotas) {
+      await deps.quotas.assert("active_memories", {
+        workspaceId: auth.workspaceId,
+        userId: auth.userId,
+        client,
+      });
     }
 
     const inserted = await client.query(
@@ -1033,12 +1051,27 @@ async function insertLesson(
         };
       }
 
+      if (scope === "workspace" && deps?.quotas) {
+        await deps.quotas.assert("active_memories", {
+          workspaceId: auth.workspaceId,
+          userId: auth.userId,
+          client,
+        });
+      }
+
       const mode = await getWorkspaceEmbeddingsMode(client, auth.workspaceId);
-      const embedding = await maybeEmbedText(
-        deps,
-        mode,
-        `${input.title}\n${input.content}`,
-      );
+      let canEmbed = Boolean(deps?.embeddings && mode !== "none");
+      if (canEmbed && deps?.quotas) {
+        const embedQuota = await deps.quotas.check("monthly_embeddings", {
+          workspaceId: auth.workspaceId,
+          userId: auth.userId,
+          client,
+        });
+        canEmbed = embedQuota.allowed;
+      }
+      const embedding = canEmbed
+        ? await maybeEmbedText(deps, mode, `${input.title}\n${input.content}`)
+        : null;
 
       const inserted =
         scope === "workspace"

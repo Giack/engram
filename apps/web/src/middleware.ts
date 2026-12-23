@@ -5,6 +5,7 @@ const PUBLIC_PREFIXES = [
   "/sign-up",
   "/api/auth",
   "/api/healthz",
+  "/api/billing/webhook",
   "/.well-known",
 ];
 

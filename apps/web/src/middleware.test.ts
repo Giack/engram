@@ -35,6 +35,12 @@ describe("web middleware public OAuth paths", () => {
     expect(res.headers.get("location")).toBeNull();
   });
 
+  it("allows /api/billing/webhook without a session", () => {
+    const res = middleware(request("/api/billing/webhook"));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("location")).toBeNull();
+  });
+
   it("allows /sign-in without a session", () => {
     const res = middleware(request("/sign-in"));
     expect(res.status).toBe(200);

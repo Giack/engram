@@ -10,3 +10,7 @@ export * from "./embeddings.js";
 export * from "./ops.js";
 export * from "./dashboard-schemas.js";
 export * from "./dashboard.js";
+export * from "./edition.js";
+export * from "./quotas.js";
+export * from "./rate-limit.js";
+export * from "./billing.js";
