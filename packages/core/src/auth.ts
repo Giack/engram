@@ -234,15 +234,51 @@ export function requirePermission(auth: AuthContext, perm: Permission): void {
   }
 }
 
+/**
+ * Discriminated project-access mode for API-key allowlists.
+ * - `null` → all projects in the workspace
+ * - `[]` → no projects allowed (hard filter; never "no filter")
+ * - non-empty uuid[] → allowlist only
+ */
+export type ProjectAccessMode =
+  | { kind: "all" }
+  | { kind: "none" }
+  | { kind: "allowlist"; ids: readonly string[] };
+
+export function projectAccessMode(
+  allowedProjectIds: string[] | null | undefined,
+): ProjectAccessMode {
+  if (allowedProjectIds == null) return { kind: "all" };
+  if (allowedProjectIds.length === 0) return { kind: "none" };
+  return { kind: "allowlist", ids: allowedProjectIds };
+}
+
+export function isProjectAllowed(
+  auth: AuthContext,
+  projectId: string | null | undefined,
+): boolean {
+  if (!projectId) return false;
+  const mode = projectAccessMode(auth.allowedProjectIds);
+  switch (mode.kind) {
+    case "all":
+      return true;
+    case "none":
+      return false;
+    case "allowlist":
+      return mode.ids.includes(projectId);
+    default: {
+      const _exhaustive: never = mode;
+      void _exhaustive;
+      return false;
+    }
+  }
+}
+
 export function assertProjectAllowed(
   auth: AuthContext,
   projectId: string,
 ): void {
-  if (
-    auth.allowedProjectIds !== null &&
-    auth.allowedProjectIds.length > 0 &&
-    !auth.allowedProjectIds.includes(projectId)
-  ) {
+  if (!isProjectAllowed(auth, projectId)) {
     throw new EngramError(
       "forbidden",
       "API key is not allowed to access this project",

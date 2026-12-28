@@ -124,7 +124,7 @@ export const TOOL_DEFINITIONS: ToolDef[] = [
   {
     name: "memory_upsert_context",
     description:
-      "Idempotent project context upsert by key (handoff/latest for session handoffs). Optional memory_type, expires_at or ttl_seconds. Identical content is a no-op; secret guardrail enforced.",
+      "Idempotent project context upsert by key (handoff/latest for session handoffs). Optional memory_type, expires_at or ttl_seconds, expected_version (optimistic concurrency; 409 conflict on mismatch). Identical content is a no-op; secret guardrail enforced.",
     inputSchema: zodToJsonSchema(UpsertContextInputSchema),
   },
   {

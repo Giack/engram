@@ -109,6 +109,12 @@ export const UpsertContextInputSchema = z.object({
   memory_type: MemoryTypeSchema.nullable().optional(),
   expires_at: ExpiresAtInputSchema,
   ttl_seconds: TtlSecondsSchema,
+  /**
+   * Optimistic concurrency: number of existing `memory_revisions` rows for this
+   * logical key (0 on first create). When provided and mismatched, returns 409
+   * conflict with current version + content for merge/retry.
+   */
+  expected_version: z.number().int().min(0).optional(),
 });
 
 export type UpsertContextInput = z.infer<typeof UpsertContextInputSchema>;

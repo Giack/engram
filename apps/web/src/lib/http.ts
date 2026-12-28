@@ -8,13 +8,28 @@ export function jsonOk<T>(body: T, status = 200): NextResponse {
 
 export function jsonError(err: unknown): NextResponse {
   if (err instanceof EngramError) {
-    const detail = err.causeDetail as { headers?: Record<string, string> } | undefined;
+    const detail = err.causeDetail as
+      | { headers?: Record<string, string>; [key: string]: unknown }
+      | undefined;
     const headers =
       detail && typeof detail === "object" && detail.headers
         ? detail.headers
         : undefined;
+    let details: Record<string, unknown> | undefined;
+    if (detail && typeof detail === "object") {
+      const { headers: _headers, ...rest } = detail;
+      if (Object.keys(rest).length > 0) {
+        details = rest;
+      }
+    }
     return NextResponse.json(
-      { error: { code: err.code, message: err.message } },
+      {
+        error: {
+          code: err.code,
+          message: err.message,
+          ...(details ? { details } : {}),
+        },
+      },
       headers ? { status: err.status, headers } : { status: err.status },
     );
   }

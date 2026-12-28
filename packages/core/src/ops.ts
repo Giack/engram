@@ -1,5 +1,10 @@
 import type { Pool, PoolClient } from "pg";
-import { assertProjectAllowed, requirePermission } from "./auth.js";
+import {
+  assertProjectAllowed,
+  isProjectAllowed,
+  projectAccessMode,
+  requirePermission,
+} from "./auth.js";
 import {
   applyBriefDetail,
   isLessonRelevant,
@@ -45,6 +50,7 @@ import {
 import { withTenantTx } from "./tenant.js";
 import {
   EngramError,
+  ProjectArchivedError,
   isRlsViolation,
   type AuthContext,
   type EmbeddingsMode,
@@ -128,10 +134,10 @@ let hnswIterativeScanCache: boolean | null = null;
 
 /** Detect halfvec embedding column (cached per process). */
 export async function hasEmbeddingColumn(
-  client: PoolClient,
+  db: Pool | PoolClient,
 ): Promise<boolean> {
   if (embeddingColumnCache !== null) return embeddingColumnCache;
-  const res = await client.query<{ ok: boolean }>(
+  const res = await db.query<{ ok: boolean }>(
     `
     SELECT (
       to_regtype('halfvec') IS NOT NULL
@@ -195,13 +201,13 @@ export function resetHnswIterativeScanCache(): void {
 }
 
 export async function getWorkspacePolicy(
-  client: PoolClient,
+  db: Pool | PoolClient,
   workspaceId: string,
 ): Promise<{
   embeddings_mode: EmbeddingsMode;
   secret_scan_mode: SecretScanMode;
 }> {
-  const res = await client.query<{
+  const res = await db.query<{
     embeddings_mode: EmbeddingsMode;
     secret_scan_mode: SecretScanMode;
   }>(
@@ -212,6 +218,67 @@ export async function getWorkspacePolicy(
     embeddings_mode: res.rows[0]?.embeddings_mode ?? "none",
     secret_scan_mode: res.rows[0]?.secret_scan_mode ?? "block",
   };
+}
+
+/**
+ * Read workspace policy without holding a tenant transaction.
+ * `workspaces` has no RLS — safe for pre-tx embedding / secret-scan prep.
+ */
+async function peekWorkspacePolicy(
+  pool: Pool,
+  workspaceId: string,
+): Promise<{
+  embeddings_mode: EmbeddingsMode;
+  secret_scan_mode: SecretScanMode;
+}> {
+  return getWorkspacePolicy(pool, workspaceId);
+}
+
+/** Version = count of memory_revisions rows (no schema migration required). */
+async function memoryRevisionVersion(
+  client: PoolClient,
+  memoryId: string,
+): Promise<number> {
+  const res = await client.query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM memory_revisions WHERE memory_id = $1`,
+    [memoryId],
+  );
+  return Number(res.rows[0]?.n ?? 0);
+}
+
+/**
+ * Append SQL that restricts `scope = 'project'` rows by API-key allowlist.
+ * When `projectId` is set (search within one project), pin to that id only.
+ */
+function appendProjectScopeAccessFilter(
+  auth: AuthContext,
+  params: unknown[],
+  filters: string[],
+  projectId: string | null,
+): void {
+  if (projectId) {
+    params.push(projectId);
+    filters.push(`(scope <> 'project' OR project_id = $${params.length})`);
+    return;
+  }
+  const mode = projectAccessMode(auth.allowedProjectIds);
+  switch (mode.kind) {
+    case "all":
+      return;
+    case "none":
+      filters.push(`scope <> 'project'`);
+      return;
+    case "allowlist":
+      params.push(mode.ids);
+      filters.push(
+        `(scope <> 'project' OR project_id = ANY($${params.length}::uuid[]))`,
+      );
+      return;
+    default: {
+      const _exhaustive: never = mode;
+      void _exhaustive;
+    }
+  }
 }
 
 function resolveExpiresAt(
@@ -241,13 +308,6 @@ function sameDate(a: Date | null, b: Date | null): boolean {
 
 function recencyDecaySql(alias: string): string {
   return `(0.7 + 0.3 * exp(-0.693147 * GREATEST(0, EXTRACT(EPOCH FROM (now() - GREATEST(${alias}.updated_at, COALESCE(${alias}.last_hit_at, ${alias}.updated_at)))) / 86400.0) / 60.0))`;
-}
-
-async function getWorkspaceEmbeddingsMode(
-  client: PoolClient,
-  workspaceId: string,
-): Promise<EmbeddingsMode> {
-  return (await getWorkspacePolicy(client, workspaceId)).embeddings_mode;
 }
 
 async function maybeEmbedText(
@@ -312,6 +372,10 @@ async function resolveProject(
       : null,
     created_at: new Date(row.created_at as string | Date),
   };
+
+  if (project.archived_at !== null) {
+    throw new ProjectArchivedError(project.slug);
+  }
 
   assertProjectAllowed(auth, project.id);
   return project;
@@ -409,6 +473,7 @@ interface LessonMatchScores {
 
 /**
  * Match lessons against task_hint via FTS, or hybrid RRF when embeddings are live.
+ * Query embedding must be computed before opening the tenant transaction.
  */
 async function matchLessonsByTaskHint(
   client: PoolClient,
@@ -416,18 +481,8 @@ async function matchLessonsByTaskHint(
   scope: "workspace" | "user",
   taskHint: string,
   deps: MemoryOpsDeps | undefined,
+  queryVec: number[] | null,
 ): Promise<LessonMatchScores> {
-  const mode = await getWorkspaceEmbeddingsMode(client, auth.workspaceId);
-  const canEmbed =
-    mode !== "none" &&
-    Boolean(deps?.embeddings) &&
-    (await hasEmbeddingColumn(client));
-
-  let queryVec: number[] | null = null;
-  if (canEmbed) {
-    queryVec = await maybeEmbedText(deps, mode, taskHint);
-  }
-
   const params: unknown[] = [taskHint, scope];
   const scopeClause =
     scope === "workspace"
@@ -570,6 +625,22 @@ export async function getBrief(
   requirePermission(auth, "read");
   const input: GetBriefInput = GetBriefInputSchema.parse(rawInput);
 
+  // Embed outside the tenant tx so HTTP latency never holds a pool connection.
+  let taskHintVec: number[] | null = null;
+  if (input.task_hint && deps?.embeddings) {
+    const policy = await peekWorkspacePolicy(pool, auth.workspaceId);
+    if (
+      policy.embeddings_mode !== "none" &&
+      (await hasEmbeddingColumn(pool))
+    ) {
+      taskHintVec = await maybeEmbedText(
+        deps,
+        policy.embeddings_mode,
+        input.task_hint,
+      );
+    }
+  }
+
   return withTenantTx(pool, auth, async (client) => {
     const project = await resolveProject(client, auth, input);
     const projectMemories = await loadActiveProjectMemories(
@@ -589,6 +660,7 @@ export async function getBrief(
         "workspace",
         input.task_hint,
         deps,
+        taskHintVec,
       );
       if (input.include_personal_lessons && auth.allowUserLessonsRead) {
         userHint = await matchLessonsByTaskHint(
@@ -597,6 +669,7 @@ export async function getBrief(
           "user",
           input.task_hint,
           deps,
+          taskHintVec,
         );
       }
     }
@@ -747,13 +820,8 @@ export async function getMemoriesByIds(
       if (scope === "user" && !auth.allowUserLessonsRead) {
         continue;
       }
-      if (scope === "project" && auth.allowedProjectIds !== null) {
-        if (
-          !projectId ||
-          !auth.allowedProjectIds.includes(projectId)
-        ) {
-          continue;
-        }
+      if (scope === "project" && !isProjectAllowed(auth, projectId)) {
+        continue;
       }
 
       byId.set(String(r.id), {
@@ -808,6 +876,18 @@ export async function searchMemories(
   requirePermission(auth, "read");
   const input: SearchInput = SearchInputSchema.parse(rawInput);
 
+  // Embed outside the tenant tx so HTTP latency never holds a pool connection.
+  let queryVec: number[] | null = null;
+  if (deps?.embeddings) {
+    const policy = await peekWorkspacePolicy(pool, auth.workspaceId);
+    if (
+      policy.embeddings_mode !== "none" &&
+      (await hasEmbeddingColumn(pool))
+    ) {
+      queryVec = await maybeEmbedText(deps, policy.embeddings_mode, input.query);
+    }
+  }
+
   return withTenantTx(pool, auth, async (client) => {
     let projectId: string | null = null;
     if (input.project_slug) {
@@ -817,25 +897,17 @@ export async function searchMemories(
       projectId = project.id;
     }
 
+    const access = projectAccessMode(auth.allowedProjectIds);
     const scopes = input.scopes.filter((s) => {
       if (s === "user" && !auth.allowUserLessonsRead) return false;
+      // Empty allowlist cannot return project-scoped rows.
+      if (s === "project" && access.kind === "none") return false;
       return true;
     });
 
     if (scopes.length === 0) {
       await meterRead(client, auth.workspaceId, 0);
       return { hits: [] };
-    }
-
-    const mode = await getWorkspaceEmbeddingsMode(client, auth.workspaceId);
-    const canEmbed =
-      mode !== "none" &&
-      Boolean(deps?.embeddings) &&
-      (await hasEmbeddingColumn(client));
-
-    let queryVec: number[] | null = null;
-    if (canEmbed) {
-      queryVec = await maybeEmbedText(deps, mode, input.query);
     }
 
     const params: unknown[] = [input.query, scopes];
@@ -848,12 +920,7 @@ export async function searchMemories(
       baseFilters.push(`(expires_at IS NULL OR expires_at > now())`);
     }
 
-    if (projectId) {
-      params.push(projectId);
-      baseFilters.push(
-        `(scope <> 'project' OR project_id = $${params.length})`,
-      );
-    }
+    appendProjectScopeAccessFilter(auth, params, baseFilters, projectId);
 
     if (input.tags && input.tags.length > 0) {
       params.push(input.tags);
@@ -1171,62 +1238,95 @@ async function findSimilarLessons(
   return [];
 }
 
+export interface UpsertContextResult {
+  memory: Memory;
+  created: boolean;
+  revised: boolean;
+  /** Count of memory_revisions rows after this call (0 on first create). */
+  version: number;
+  redacted_secrets?: string[];
+}
+
+function versionConflict(
+  currentVersion: number,
+  memory: Memory,
+): EngramError {
+  return new EngramError(
+    "conflict",
+    "Memory version conflict: expected_version does not match current version",
+    409,
+    {
+      current_version: currentVersion,
+      memory: {
+        id: memory.id,
+        title: memory.title,
+        content: memory.content,
+        tags: memory.tags,
+        source_agent: memory.source_agent,
+        logical_key: memory.logical_key,
+        updated_at: memory.updated_at.toISOString(),
+      },
+    },
+  );
+}
+
 export async function upsertContext(
   pool: Pool,
   auth: AuthContext,
   rawInput: unknown,
   deps?: MemoryOpsDeps,
-): Promise<{
-  memory: Memory;
-  created: boolean;
-  revised: boolean;
-  redacted_secrets?: string[];
-}> {
+): Promise<UpsertContextResult> {
   requirePermission(auth, "write");
   const input: UpsertContextInput = UpsertContextInputSchema.parse(rawInput);
   const expiresResolved = resolveExpiresAt(input.expires_at, input.ttl_seconds);
+
+  // Secret scan + embedding outside the tenant tx (no connection held on HTTP).
+  const policy = await peekWorkspacePolicy(pool, auth.workspaceId);
+  const guarded = applySecretGuardrail(policy.secret_scan_mode, {
+    title: input.title,
+    content: input.content,
+  });
+  const hash = contentHash(guarded.title, guarded.content);
+
+  let embedding: number[] | null = null;
+  if (deps?.embeddings && policy.embeddings_mode !== "none") {
+    embedding = await maybeEmbedText(
+      deps,
+      policy.embeddings_mode,
+      `${guarded.title}\n${guarded.content}`,
+    );
+  }
 
   return withTenantTx(pool, auth, async (client) => {
     const project = await resolveProject(client, auth, {
       project_slug: input.project_slug,
     });
-    const policy = await getWorkspacePolicy(client, auth.workspaceId);
-    const guarded = applySecretGuardrail(policy.secret_scan_mode, {
-      title: input.title,
-      content: input.content,
-    });
-    const hash = contentHash(guarded.title, guarded.content);
 
-    const mode = policy.embeddings_mode;
-    let canEmbed = Boolean(deps?.embeddings && mode !== "none");
-    if (canEmbed && deps?.quotas) {
+    let canStoreEmbedding = Boolean(embedding);
+    if (canStoreEmbedding && deps?.quotas) {
       const embedQuota = await deps.quotas.check("monthly_embeddings", {
         workspaceId: auth.workspaceId,
         userId: auth.userId,
         client,
       });
-      canEmbed = embedQuota.allowed;
+      canStoreEmbedding = embedQuota.allowed;
     }
-    const embedding = canEmbed
-      ? await maybeEmbedText(deps, mode, `${guarded.title}\n${guarded.content}`)
-      : null;
+    const embeddingToStore = canStoreEmbedding ? embedding : null;
+    const embeddingModel = embeddingModelOrNull(deps, embeddingToStore);
 
-    const existingRes = await client.query(
-      `
-      SELECT * FROM memories
-      WHERE workspace_id = $1
-        AND project_id = $2
-        AND logical_key = $3
-        AND scope = 'project'
-        AND status = 'active'
-      LIMIT 1
-      `,
-      [auth.workspaceId, project.id, input.key],
-    );
-    const existing = existingRes.rows[0] as Record<string, unknown> | undefined;
-
-    if (existing) {
+    const applyUpdate = async (
+      existing: Record<string, unknown>,
+    ): Promise<UpsertContextResult> => {
       const mem = mapMemory(existing);
+      const currentVersion = await memoryRevisionVersion(client, mem.id);
+
+      if (
+        input.expected_version !== undefined &&
+        input.expected_version !== currentVersion
+      ) {
+        throw versionConflict(currentVersion, mem);
+      }
+
       const isExpired =
         mem.expires_at !== null && mem.expires_at.getTime() <= Date.now();
       const nextMemoryType =
@@ -1249,6 +1349,7 @@ export async function upsertContext(
           memory: mem,
           created: false,
           revised: false,
+          version: currentVersion,
           ...(guarded.redactedRules.length > 0
             ? { redacted_secrets: guarded.redactedRules }
             : {}),
@@ -1300,18 +1401,53 @@ export async function upsertContext(
       await storeEmbeddingIfPossible(
         client,
         memory.id,
-        embedding,
-        embeddingModelOrNull(deps, embedding),
+        embeddingToStore,
+        embeddingModel,
       );
       await meterWrite(client, auth.workspaceId);
       return {
         memory,
         created: false,
         revised: true,
+        version: currentVersion + 1,
         ...(guarded.redactedRules.length > 0
           ? { redacted_secrets: guarded.redactedRules }
           : {}),
       };
+    };
+
+    // Lock the active row so concurrent agents serialize revisions.
+    const existingRes = await client.query(
+      `
+      SELECT * FROM memories
+      WHERE workspace_id = $1
+        AND project_id = $2
+        AND logical_key = $3
+        AND scope = 'project'
+        AND status = 'active'
+      LIMIT 1
+      FOR UPDATE
+      `,
+      [auth.workspaceId, project.id, input.key],
+    );
+    const existing = existingRes.rows[0] as Record<string, unknown> | undefined;
+    if (existing) {
+      return applyUpdate(existing);
+    }
+
+    if (
+      input.expected_version !== undefined &&
+      input.expected_version !== 0
+    ) {
+      throw new EngramError(
+        "conflict",
+        "Memory version conflict: expected_version does not match current version",
+        409,
+        {
+          current_version: 0,
+          memory: null,
+        },
+      );
     }
 
     if (deps?.quotas) {
@@ -1322,47 +1458,73 @@ export async function upsertContext(
       });
     }
 
-    const inserted = await client.query(
-      `
-      INSERT INTO memories (
-        scope, workspace_id, project_id, owner_user_id, logical_key,
-        title, content, tags, source_agent, content_hash,
-        memory_type, expires_at
-      ) VALUES (
-        'project', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
-      )
-      RETURNING *
-      `,
-      [
-        auth.workspaceId,
-        project.id,
-        auth.userId,
-        input.key,
-        guarded.title,
-        guarded.content,
-        input.tags,
-        input.source_agent,
-        hash,
-        input.memory_type ?? null,
-        expiresResolved.provided ? expiresResolved.value : null,
-      ],
-    );
-    const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
-    await storeEmbeddingIfPossible(
-      client,
-      memory.id,
-      embedding,
-      embeddingModelOrNull(deps, embedding),
-    );
-    await meterWrite(client, auth.workspaceId);
-    return {
-      memory,
-      created: true,
-      revised: false,
-      ...(guarded.redactedRules.length > 0
-        ? { redacted_secrets: guarded.redactedRules }
-        : {}),
-    };
+    try {
+      const inserted = await client.query(
+        `
+        INSERT INTO memories (
+          scope, workspace_id, project_id, owner_user_id, logical_key,
+          title, content, tags, source_agent, content_hash,
+          memory_type, expires_at
+        ) VALUES (
+          'project', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+        )
+        RETURNING *
+        `,
+        [
+          auth.workspaceId,
+          project.id,
+          auth.userId,
+          input.key,
+          guarded.title,
+          guarded.content,
+          input.tags,
+          input.source_agent,
+          hash,
+          input.memory_type ?? null,
+          expiresResolved.provided ? expiresResolved.value : null,
+        ],
+      );
+      const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
+      await storeEmbeddingIfPossible(
+        client,
+        memory.id,
+        embeddingToStore,
+        embeddingModel,
+      );
+      await meterWrite(client, auth.workspaceId);
+      return {
+        memory,
+        created: true,
+        revised: false,
+        version: 0,
+        ...(guarded.redactedRules.length > 0
+          ? { redacted_secrets: guarded.redactedRules }
+          : {}),
+      };
+    } catch (err) {
+      // First-insert race: another agent won the unique index — lock & update.
+      if (!isUniqueViolation(err, "memories_project_logical_key_uidx")) {
+        throw err;
+      }
+      const raced = await client.query(
+        `
+        SELECT * FROM memories
+        WHERE workspace_id = $1
+          AND project_id = $2
+          AND logical_key = $3
+          AND scope = 'project'
+          AND status = 'active'
+        LIMIT 1
+        FOR UPDATE
+        `,
+        [auth.workspaceId, project.id, input.key],
+      );
+      const racedRow = raced.rows[0] as Record<string, unknown> | undefined;
+      if (!racedRow) {
+        throw err;
+      }
+      return applyUpdate(racedRow);
+    }
   });
 }
 
@@ -1383,15 +1545,25 @@ async function insertLesson(
   const scope = input.scope;
   const expiresResolved = resolveExpiresAt(input.expires_at, input.ttl_seconds);
 
+  // Secret scan + embedding outside the tenant tx (no connection held on HTTP).
+  const policy = await peekWorkspacePolicy(pool, auth.workspaceId);
+  const guarded = applySecretGuardrail(policy.secret_scan_mode, {
+    title: input.title,
+    content: input.content,
+  });
+  const hash = contentHash(guarded.title, guarded.content);
+
+  let embedding: number[] | null = null;
+  if (deps?.embeddings && policy.embeddings_mode !== "none") {
+    embedding = await maybeEmbedText(
+      deps,
+      policy.embeddings_mode,
+      `${guarded.title}\n${guarded.content}`,
+    );
+  }
+
   const run = async (): Promise<SaveLessonResult> =>
     withTenantTx(pool, auth, async (client) => {
-      const policy = await getWorkspacePolicy(client, auth.workspaceId);
-      const guarded = applySecretGuardrail(policy.secret_scan_mode, {
-        title: input.title,
-        content: input.content,
-      });
-      const hash = contentHash(guarded.title, guarded.content);
-
       const existing =
         scope === "workspace"
           ? await client.query(
@@ -1468,24 +1640,17 @@ async function insertLesson(
         });
       }
 
-      const mode = policy.embeddings_mode;
-      let canEmbed = Boolean(deps?.embeddings && mode !== "none");
-      if (canEmbed && deps?.quotas) {
+      let canStoreEmbedding = Boolean(embedding);
+      if (canStoreEmbedding && deps?.quotas) {
         const embedQuota = await deps.quotas.check("monthly_embeddings", {
           workspaceId: auth.workspaceId,
           userId: auth.userId,
           client,
         });
-        canEmbed = embedQuota.allowed;
+        canStoreEmbedding = embedQuota.allowed;
       }
-      const embedding = canEmbed
-        ? await maybeEmbedText(
-            deps,
-            mode,
-            `${guarded.title}\n${guarded.content}`,
-          )
-        : null;
-      const model = embeddingModelOrNull(deps, embedding);
+      const embeddingToStore = canStoreEmbedding ? embedding : null;
+      const model = embeddingModelOrNull(deps, embeddingToStore);
 
       let similar: SimilarMemory[] = [];
       if (input.dedupe !== "off") {
@@ -1495,7 +1660,7 @@ async function insertLesson(
           userId: auth.userId,
           title: guarded.title,
           content: guarded.content,
-          embedding,
+          embedding: embeddingToStore,
           embeddingModel: model,
           excludeId: input.supersedes_id,
         });
@@ -1581,7 +1746,12 @@ async function insertLesson(
             );
 
       const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
-      await storeEmbeddingIfPossible(client, memory.id, embedding, model);
+      await storeEmbeddingIfPossible(
+        client,
+        memory.id,
+        embeddingToStore,
+        model,
+      );
 
       let supersededId: string | undefined;
       if (input.supersedes_id) {
@@ -1702,6 +1872,32 @@ export async function archiveMemory(
   const input: ArchiveInput = ArchiveInputSchema.parse(rawInput);
 
   return withTenantTx(pool, auth, async (client) => {
+    const existing = await client.query(
+      `
+      SELECT id, scope, project_id FROM memories
+      WHERE id = $1
+      LIMIT 1
+      FOR UPDATE
+      `,
+      [input.memory_id],
+    );
+    const row = existing.rows[0] as
+      | { id: string; scope: string; project_id: string | null }
+      | undefined;
+    if (!row) {
+      throw new EngramError("not_found", "Memory not found", 404);
+    }
+    if (row.scope === "project") {
+      if (!row.project_id) {
+        throw new EngramError(
+          "forbidden",
+          "API key is not allowed to access this project",
+          403,
+        );
+      }
+      assertProjectAllowed(auth, row.project_id);
+    }
+
     const status = input.superseded_by ? "superseded" : "archived";
     const res = await client.query(
       `
@@ -1739,19 +1935,17 @@ export async function projectList(
   const input: ProjectListInput = ProjectListInputSchema.parse(rawInput ?? {});
 
   return withTenantTx(pool, auth, async (client) => {
+    const access = projectAccessMode(auth.allowedProjectIds);
     // Empty allowlist is a hard filter (never "no filter").
-    if (
-      auth.allowedProjectIds !== null &&
-      auth.allowedProjectIds.length === 0
-    ) {
+    if (access.kind === "none") {
       await meterRead(client, auth.workspaceId, 0);
       return { projects: [] };
     }
 
     const params: unknown[] = [auth.workspaceId];
     let allowlistClause = "";
-    if (auth.allowedProjectIds !== null) {
-      params.push(auth.allowedProjectIds);
+    if (access.kind === "allowlist") {
+      params.push(access.ids);
       allowlistClause = `AND id = ANY($${params.length}::uuid[])`;
     }
     const archivedClause = input.include_archived
@@ -1801,9 +1995,13 @@ export async function projectUpsert(
 
   return withTenantTx(pool, auth, async (client) => {
     try {
+      const access = projectAccessMode(auth.allowedProjectIds);
       // Project-scoped keys: SELECT FOR UPDATE only — never INSERT (no creation,
       // no slug enumeration via distinct error codes).
-      if (auth.allowedProjectIds !== null) {
+      if (access.kind !== "all") {
+        if (access.kind === "none") {
+          throw projectForbidden();
+        }
         const locked = await client.query(
           `
           SELECT id FROM projects
@@ -1813,10 +2011,7 @@ export async function projectUpsert(
           [auth.workspaceId, input.slug],
         );
         const row = locked.rows[0] as { id: string } | undefined;
-        if (
-          !row ||
-          !auth.allowedProjectIds.includes(String(row.id))
-        ) {
+        if (!row || !access.ids.includes(String(row.id))) {
           throw projectForbidden();
         }
 
