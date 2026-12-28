@@ -359,7 +359,8 @@ describe("MCP Streamable HTTP e2e", () => {
     const mdText = md.body.result.content[0].text as string;
     expect(mdText.startsWith("memories=1")).toBe(true);
     expect(mdText).toContain("Decision body for memory_get MCP coverage.");
-    expect(md.body.result.structuredContent.memories[0].id).toBe(id);
+    // format=markdown omits structuredContent to avoid token doubling in MCP clients.
+    expect(md.body.result.structuredContent).toBeUndefined();
 
     const json = await rpc(app, seed.keys.personalReadWrite, "tools/call", {
       name: "memory_get",
@@ -368,5 +369,28 @@ describe("MCP Streamable HTTP e2e", () => {
     const payload = JSON.parse(json.body.result.content[0].text);
     expect(payload.memories).toHaveLength(1);
     expect(payload.memories[0].content).toContain("memory_get MCP coverage");
+    expect(json.body.result.structuredContent.memories[0].id).toBe(id);
+    expect(json.body.result.structuredContent).toEqual(payload);
+  });
+
+  it("format=markdown omits structuredContent; format=json keeps it (brief)", async () => {
+    const md = await rpc(app, seed.keys.personalReadWrite, "tools/call", {
+      name: "memory_get_brief",
+      arguments: { project_slug: "ws_personal", format: "markdown" },
+    });
+    expect(md.status).toBe(200);
+    expect(md.body.result.isError).toBeFalsy();
+    expect(typeof md.body.result.content[0].text).toBe("string");
+    expect(md.body.result.structuredContent).toBeUndefined();
+
+    const json = await rpc(app, seed.keys.personalReadWrite, "tools/call", {
+      name: "memory_get_brief",
+      arguments: { project_slug: "ws_personal", format: "json" },
+    });
+    expect(json.status).toBe(200);
+    expect(json.body.result.isError).toBeFalsy();
+    const payload = JSON.parse(json.body.result.content[0].text);
+    expect(json.body.result.structuredContent).toEqual(payload);
+    expect(payload.project.slug).toBe("ws_personal");
   });
 });

@@ -73,7 +73,10 @@ function fail(
   return { jsonrpc: "2.0", id, error: { code, message, data } };
 }
 
-/** Compact JSON (no pretty-print) to cut wire tokens. */
+/**
+ * Compact JSON (no pretty-print) to cut wire tokens.
+ * Always includes structuredContent — used for format=json and non-format tools.
+ */
 function toolText(payload: unknown) {
   return {
     content: [
@@ -86,10 +89,15 @@ function toolText(payload: unknown) {
   };
 }
 
-function toolMarkdown(text: string, structured: unknown) {
+/**
+ * Markdown tool result: content only.
+ * This MCP server is a hand-rolled JSON-RPC handler (no @modelcontextprotocol/sdk
+ * outputSchema registration), so structuredContent is optional. Omitting it for
+ * format=markdown avoids doubling tokens when clients feed both fields into context.
+ */
+function toolMarkdown(text: string) {
   return {
     content: [{ type: "text", text }],
-    structuredContent: structured,
   };
 }
 
@@ -141,7 +149,7 @@ async function callTool(
       const input = GetBriefInputSchema.parse(args);
       const brief = await memoryOps.getBrief(pool, auth, args, deps);
       if (input.format === "markdown") {
-        return toolMarkdown(formatBriefMarkdown(brief), brief);
+        return toolMarkdown(formatBriefMarkdown(brief));
       }
       return toolText(brief);
     }
@@ -149,7 +157,7 @@ async function callTool(
       const input = GetMemoriesInputSchema.parse(args);
       const result = await memoryOps.get(pool, auth, args);
       if (input.format === "markdown") {
-        return toolMarkdown(formatMemoriesMarkdown(result.memories), result);
+        return toolMarkdown(formatMemoriesMarkdown(result.memories));
       }
       return toolText(result);
     }

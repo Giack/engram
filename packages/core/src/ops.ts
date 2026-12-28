@@ -247,6 +247,108 @@ async function memoryRevisionVersion(
 }
 
 /**
+ * Cosine distance upper bound for `vec` candidates (`embedding <=> query`).
+ * Distance 0 = identical, 1 ≈ orthogonal. Tune via retrieval benchmarks.
+ */
+export const SEARCH_VEC_MAX_COSINE_DISTANCE = 0.75;
+
+/** HNSW-friendly candidate cap for the `vec` CTE. */
+export function searchVecLimit(resultLimit: number): number {
+  return Math.max(resultLimit * 5, 40);
+}
+
+const FTS_MIN_TOKEN_LEN = 3;
+
+/** Very short / common tokens skipped when building the OR FTS fallback. */
+const FTS_STOP_TOKENS = new Set([
+  "a",
+  "an",
+  "the",
+  "and",
+  "or",
+  "but",
+  "if",
+  "in",
+  "on",
+  "at",
+  "to",
+  "for",
+  "of",
+  "is",
+  "it",
+  "as",
+  "be",
+  "by",
+  "with",
+  "from",
+  "this",
+  "that",
+  "are",
+  "was",
+  "were",
+  "been",
+  "have",
+  "has",
+  "had",
+  "do",
+  "does",
+  "did",
+  "not",
+  "no",
+  "so",
+  "than",
+  "then",
+  "too",
+  "very",
+  "can",
+  "could",
+  "should",
+  "would",
+  "may",
+  "might",
+  "must",
+  "will",
+  "just",
+  "about",
+  "into",
+  "over",
+  "after",
+  "before",
+  "between",
+  "through",
+  "during",
+  "without",
+  "within",
+  "how",
+  "what",
+  "when",
+  "where",
+  "which",
+  "who",
+  "why",
+]);
+
+/**
+ * Build a safe OR `to_tsquery('simple', …)` string from significant tokens.
+ * Returns null when no usable tokens remain (caller skips the fallback CTE).
+ * Tokens are restricted to `[a-z0-9]+` so the tsquery can never be malformed.
+ */
+export function buildOrTsQuery(query: string): string | null {
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+  for (const raw of query.toLowerCase().split(/[^a-z0-9]+/g)) {
+    if (raw.length < FTS_MIN_TOKEN_LEN) continue;
+    if (FTS_STOP_TOKENS.has(raw)) continue;
+    if (!/^[a-z0-9]+$/.test(raw)) continue;
+    if (seen.has(raw)) continue;
+    seen.add(raw);
+    tokens.push(raw);
+  }
+  if (tokens.length === 0) return null;
+  return tokens.join(" | ");
+}
+
+/**
  * Append SQL that restricts `scope = 'project'` rows by API-key allowlist.
  * When `projectId` is set (search within one project), pin to that id only.
  */
@@ -944,6 +1046,27 @@ export async function searchMemories(
 
     const whereBase = baseFilters.join(" AND ");
     const decayExpr = recencyDecaySql("m");
+    const orQuery = buildOrTsQuery(input.query);
+    params.push(orQuery);
+    const orParam = params.length;
+    params.push(orQuery !== null);
+    const useOrParam = params.length;
+
+    const mapHits = (rows: Record<string, unknown>[]): SearchHit[] =>
+      rows.map((r) => ({
+        id: String(r.id),
+        scope: r.scope as Memory["scope"],
+        title: String(r.title),
+        content: String(r.content),
+        tags: (r.tags as string[]) ?? [],
+        score: Number(r.score),
+        logical_key: (r.logical_key as string | null) ?? null,
+        project_id: (r.project_id as string | null) ?? null,
+        memory_type: (r.memory_type as MemoryType | null) ?? null,
+        expires_at: r.expires_at
+          ? new Date(r.expires_at as string | Date)
+          : null,
+      }));
 
     const provider = deps?.embeddings;
     if (queryVec && provider) {
@@ -952,6 +1075,10 @@ export async function searchMemories(
       const embParam = params.length;
       params.push(provider.model);
       const modelParam = params.length;
+      params.push(SEARCH_VEC_MAX_COSINE_DISTANCE);
+      const maxDistParam = params.length;
+      params.push(searchVecLimit(input.limit));
+      const vecLimitParam = params.length;
       params.push(input.limit);
       const limitParam = params.length;
 
@@ -964,24 +1091,48 @@ export async function searchMemories(
           FROM memories
           WHERE ${whereBase}
         ),
-        fts AS (
+        fts_primary AS (
           SELECT id,
                  row_number() OVER (
-                   ORDER BY ts_rank_cd(tsv, plainto_tsquery('simple', $1)) DESC,
+                   ORDER BY ts_rank_cd(tsv, websearch_to_tsquery('simple', $1)) DESC,
                             updated_at DESC
                  ) AS rank_fts
           FROM base
-          WHERE tsv @@ plainto_tsquery('simple', $1)
+          WHERE tsv @@ websearch_to_tsquery('simple', $1)
+        ),
+        fts_fallback AS (
+          SELECT id,
+                 row_number() OVER (
+                   ORDER BY ts_rank_cd(tsv, to_tsquery('simple', $${orParam})) DESC,
+                            updated_at DESC
+                 ) AS rank_fts
+          FROM base
+          WHERE CASE
+                  WHEN NOT $${useOrParam}::boolean THEN false
+                  WHEN EXISTS (SELECT 1 FROM fts_primary) THEN false
+                  ELSE tsv @@ to_tsquery('simple', $${orParam})
+                END
+        ),
+        fts AS (
+          SELECT * FROM fts_primary
+          UNION ALL
+          SELECT * FROM fts_fallback
         ),
         vec AS (
           SELECT id,
                  row_number() OVER (
-                   ORDER BY embedding <=> $${embParam}::halfvec(1536),
-                            updated_at DESC
+                   ORDER BY dist ASC, updated_at DESC
                  ) AS rank_vec
-          FROM base
-          WHERE embedding IS NOT NULL
-            AND embedding_model = $${modelParam}
+          FROM (
+            SELECT id, updated_at,
+                   embedding <=> $${embParam}::halfvec(1536) AS dist
+            FROM base
+            WHERE embedding IS NOT NULL
+              AND embedding_model = $${modelParam}
+              AND embedding <=> $${embParam}::halfvec(1536) < $${maxDistParam}
+            ORDER BY embedding <=> $${embParam}::halfvec(1536)
+            LIMIT $${vecLimitParam}
+          ) nearest
         ),
         fused AS (
           SELECT
@@ -1006,40 +1157,52 @@ export async function searchMemories(
         params,
       );
 
-      const hits: SearchHit[] = res.rows.map((r) => ({
-        id: String(r.id),
-        scope: r.scope as Memory["scope"],
-        title: String(r.title),
-        content: String(r.content),
-        tags: (r.tags as string[]) ?? [],
-        score: Number(r.score),
-        logical_key: (r.logical_key as string | null) ?? null,
-        project_id: (r.project_id as string | null) ?? null,
-        memory_type: (r.memory_type as MemoryType | null) ?? null,
-        expires_at: r.expires_at
-          ? new Date(r.expires_at as string | Date)
-          : null,
-      }));
-
       await meterRead(client, auth.workspaceId, 0);
-      return { hits };
+      return { hits: mapHits(res.rows as Record<string, unknown>[]) };
     }
 
     // FTS-only path (embeddings_mode=none, no provider, or no halfvec column).
     params.push(input.limit);
+    const limitParam = params.length;
     const res = await client.query(
       `
-      WITH ranked AS (
+      WITH base AS (
         SELECT
-          m.id, m.scope, m.title, m.content, m.tags, m.logical_key, m.project_id,
-          m.memory_type, m.expires_at, m.updated_at, m.last_hit_at,
-          row_number() OVER (
-            ORDER BY ts_rank_cd(m.tsv, plainto_tsquery('simple', $1)) DESC,
-                     m.updated_at DESC
-          ) AS rank_fts
-        FROM memories m
+          id, scope, title, content, tags, logical_key, project_id,
+          memory_type, expires_at, updated_at, last_hit_at, tsv
+        FROM memories
         WHERE ${whereBase}
-          AND m.tsv @@ plainto_tsquery('simple', $1)
+      ),
+      fts_primary AS (
+        SELECT
+          id, scope, title, content, tags, logical_key, project_id,
+          memory_type, expires_at, updated_at, last_hit_at,
+          row_number() OVER (
+            ORDER BY ts_rank_cd(tsv, websearch_to_tsquery('simple', $1)) DESC,
+                     updated_at DESC
+          ) AS rank_fts
+        FROM base
+        WHERE tsv @@ websearch_to_tsquery('simple', $1)
+      ),
+      fts_fallback AS (
+        SELECT
+          id, scope, title, content, tags, logical_key, project_id,
+          memory_type, expires_at, updated_at, last_hit_at,
+          row_number() OVER (
+            ORDER BY ts_rank_cd(tsv, to_tsquery('simple', $${orParam})) DESC,
+                     updated_at DESC
+          ) AS rank_fts
+        FROM base
+        WHERE CASE
+                WHEN NOT $${useOrParam}::boolean THEN false
+                WHEN EXISTS (SELECT 1 FROM fts_primary) THEN false
+                ELSE tsv @@ to_tsquery('simple', $${orParam})
+              END
+      ),
+      ranked AS (
+        SELECT * FROM fts_primary
+        UNION ALL
+        SELECT * FROM fts_fallback
       )
       SELECT
         m.id, m.scope, m.title, m.content, m.tags, m.logical_key, m.project_id,
@@ -1047,28 +1210,13 @@ export async function searchMemories(
         ((1.0 / (60 + m.rank_fts)) * ${decayExpr}) AS score
       FROM ranked m
       ORDER BY score DESC, m.updated_at DESC
-      LIMIT $${params.length}
+      LIMIT $${limitParam}
       `,
       params,
     );
 
-    const hits: SearchHit[] = res.rows.map((r) => ({
-      id: String(r.id),
-      scope: r.scope as Memory["scope"],
-      title: String(r.title),
-      content: String(r.content),
-      tags: (r.tags as string[]) ?? [],
-      score: Number(r.score),
-      logical_key: (r.logical_key as string | null) ?? null,
-      project_id: (r.project_id as string | null) ?? null,
-      memory_type: (r.memory_type as MemoryType | null) ?? null,
-      expires_at: r.expires_at
-        ? new Date(r.expires_at as string | Date)
-        : null,
-    }));
-
     await meterRead(client, auth.workspaceId, 0);
-    return { hits };
+    return { hits: mapHits(res.rows as Record<string, unknown>[]) };
   });
 }
 

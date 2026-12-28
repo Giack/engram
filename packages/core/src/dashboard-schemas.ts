@@ -79,6 +79,17 @@ export const SetMemoryPinnedInputSchema = z
 
 export type SetMemoryPinnedInput = z.infer<typeof SetMemoryPinnedInputSchema>;
 
+export const ListMemoryRevisionsInputSchema = z
+  .object({
+    memory_id: UuidSchema,
+    limit: z.number().int().min(1).max(100).default(50),
+  })
+  .strict();
+
+export type ListMemoryRevisionsInput = z.infer<
+  typeof ListMemoryRevisionsInputSchema
+>;
+
 export const MintApiKeyInputSchema = z
   .object({
     name: z.string().trim().min(1).max(120),

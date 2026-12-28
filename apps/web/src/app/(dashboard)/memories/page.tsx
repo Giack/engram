@@ -9,12 +9,14 @@ import {
   ChevronRight,
   Clock,
   Eye,
+  History,
   Loader2,
   Pencil,
   Pin,
   PinOff,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   X,
@@ -140,6 +142,62 @@ interface ProjectOption {
   name: string;
 }
 
+interface MemoryRevisionRow {
+  id: string;
+  memory_id: string;
+  version: number;
+  title: string;
+  content: string;
+  source_agent: string;
+  created_at: string;
+}
+
+type DiffLine = { type: "same" | "add" | "del"; text: string };
+
+/** Minimal line diff (LCS) for revision vs current comparison. */
+function lineDiff(before: string, after: string): DiffLine[] {
+  const a = before.split("\n");
+  const b = after.split("\n");
+  const n = a.length;
+  const m = b.length;
+  const dp: number[][] = Array.from({ length: n + 1 }, () =>
+    Array.from({ length: m + 1 }, () => 0),
+  );
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i]![j] =
+        a[i] === b[j]
+          ? (dp[i + 1]![j + 1] ?? 0) + 1
+          : Math.max(dp[i + 1]![j] ?? 0, dp[i]![j + 1] ?? 0);
+    }
+  }
+  const out: DiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      out.push({ type: "same", text: a[i]! });
+      i++;
+      j++;
+    } else if ((dp[i + 1]![j] ?? 0) >= (dp[i]![j + 1] ?? 0)) {
+      out.push({ type: "del", text: a[i]! });
+      i++;
+    } else {
+      out.push({ type: "add", text: b[j]! });
+      j++;
+    }
+  }
+  while (i < n) {
+    out.push({ type: "del", text: a[i]! });
+    i++;
+  }
+  while (j < m) {
+    out.push({ type: "add", text: b[j]! });
+    j++;
+  }
+  return out;
+}
+
 const PAGE_SIZE = 25;
 const ALL_PROJECTS = "__all__";
 
@@ -175,7 +233,9 @@ export default function MemoriesPage(): React.ReactElement {
 
   // Detail & edit Sheet state
   const [selected, setSelected] = useState<MemoryRow | null>(null);
-  const [sheetMode, setSheetMode] = useState<"view" | "edit">("view");
+  const [sheetMode, setSheetMode] = useState<"view" | "edit" | "history">(
+    "view",
+  );
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
   const [editTags, setEditTags] = useState("");
@@ -183,6 +243,13 @@ export default function MemoriesPage(): React.ReactElement {
   const [editType, setEditType] = useState<string>(NO_TYPE);
   const [editExpiresAt, setEditExpiresAt] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+
+  const [revisions, setRevisions] = useState<MemoryRevisionRow[]>([]);
+  const [revisionsLoading, setRevisionsLoading] = useState(false);
+  const [selectedRevisionId, setSelectedRevisionId] = useState<string | null>(
+    null,
+  );
+  const [restoringRevision, setRestoringRevision] = useState(false);
 
   // Archive confirm dialog
   const [archiveTarget, setArchiveTarget] = useState<MemoryRow | null>(null);
@@ -310,6 +377,127 @@ export default function MemoriesPage(): React.ReactElement {
     setEditPinned(memory.pinned);
     setEditType(memory.memory_type ?? NO_TYPE);
     setEditExpiresAt(toDatetimeLocalValue(memory.expires_at));
+    setRevisions([]);
+    setSelectedRevisionId(null);
+  }
+
+  async function loadRevisions(memoryId: string): Promise<void> {
+    setRevisionsLoading(true);
+    try {
+      const res = await fetch(`/api/memories/${memoryId}/revisions`);
+      const data = (await res.json()) as {
+        revisions?: MemoryRevisionRow[];
+        error?: { message: string };
+      };
+      if (!res.ok) {
+        toast.error(data.error?.message ?? "Failed to load revisions");
+        setRevisions([]);
+        return;
+      }
+      const list = data.revisions ?? [];
+      setRevisions(list);
+      setSelectedRevisionId(list[0]?.id ?? null);
+    } catch {
+      toast.error("Network error while loading revisions");
+      setRevisions([]);
+    } finally {
+      setRevisionsLoading(false);
+    }
+  }
+
+  async function openHistory(memory: MemoryRow): Promise<void> {
+    openMemory(memory, "view");
+    setSheetMode("history");
+    await loadRevisions(memory.id);
+  }
+
+  /**
+   * Restore a revision via upsertContext when the memory is keyed project
+   * context (creates a new revision of the current body). Otherwise PATCH
+   * title/content through the dashboard update path.
+   */
+  async function restoreRevision(revision: MemoryRevisionRow): Promise<void> {
+    if (!selected) return;
+    setRestoringRevision(true);
+    try {
+      if (selected.logical_key && selected.project_slug) {
+        const res = await fetch("/api/memories", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            kind: "context",
+            project_slug: selected.project_slug,
+            key: selected.logical_key,
+            title: revision.title,
+            content: revision.content,
+            tags: selected.tags,
+            source_agent: "dashboard-restore",
+            memory_type: selected.memory_type,
+            expires_at: selected.expires_at,
+          }),
+        });
+        const data = (await res.json()) as {
+          memory?: Partial<MemoryRow>;
+          error?: { message: string };
+        };
+        if (!res.ok) {
+          toast.error(data.error?.message ?? "Failed to restore revision");
+          return;
+        }
+        toast.success(`Restored version ${revision.version}`);
+        setSelected((prev) =>
+          prev
+            ? {
+                ...prev,
+                title: data.memory?.title ?? revision.title,
+                content: data.memory?.content ?? revision.content,
+                updated_at: data.memory?.updated_at
+                  ? String(data.memory.updated_at)
+                  : prev.updated_at,
+              }
+            : prev,
+        );
+      } else {
+        const res = await fetch(`/api/memories/${selected.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            title: revision.title,
+            content: revision.content,
+          }),
+        });
+        const data = (await res.json()) as {
+          memory?: Partial<MemoryRow>;
+          error?: { message: string };
+        };
+        if (!res.ok) {
+          toast.error(data.error?.message ?? "Failed to restore revision");
+          return;
+        }
+        toast.success(`Restored version ${revision.version}`);
+        setSelected((prev) =>
+          prev
+            ? {
+                ...prev,
+                title: data.memory?.title ?? revision.title,
+                content: data.memory?.content ?? revision.content,
+                updated_at: data.memory?.updated_at
+                  ? String(data.memory.updated_at)
+                  : prev.updated_at,
+              }
+            : prev,
+        );
+      }
+      setEditTitle(revision.title);
+      setEditContent(revision.content);
+      await load();
+      await loadRevisions(selected.id);
+      setSheetMode("view");
+    } catch {
+      toast.error("Network error while restoring revision");
+    } finally {
+      setRestoringRevision(false);
+    }
   }
 
   function resetFilters(): void {
@@ -1105,6 +1293,14 @@ export default function MemoriesPage(): React.ReactElement {
                     <Pencil className="size-3" />
                     Edit
                   </Button>
+                  <Button
+                    size="xs"
+                    variant={sheetMode === "history" ? "secondary" : "ghost"}
+                    onClick={() => void openHistory(selected)}
+                  >
+                    <History className="size-3" />
+                    History
+                  </Button>
                 </div>
                 <CopyButton
                   value={selected.content}
@@ -1185,6 +1381,105 @@ export default function MemoriesPage(): React.ReactElement {
                       </div>
                     </div>
                   </div>
+                </div>
+              ) : sheetMode === "history" ? (
+                <div className="flex-1 space-y-4 px-4 py-4">
+                  {revisionsLoading ? (
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <Loader2 className="size-4 animate-spin" />
+                      Loading revisions…
+                    </div>
+                  ) : revisions.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">
+                      No revisions yet. Context updates via upsert create
+                      snapshots here.
+                    </p>
+                  ) : (
+                    (() => {
+                      const active =
+                        revisions.find((r) => r.id === selectedRevisionId) ??
+                        revisions[0]!;
+                      const diff = lineDiff(active.content, selected.content);
+                      return (
+                        <div className="space-y-4">
+                          <div className="space-y-1.5">
+                            <div className="text-xs font-medium text-muted-foreground">
+                              Revisions (newest first)
+                            </div>
+                            <div className="max-h-40 space-y-1 overflow-y-auto rounded-md border p-1">
+                              {revisions.map((rev) => (
+                                <button
+                                  key={rev.id}
+                                  type="button"
+                                  className={`flex w-full items-start justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors ${
+                                    rev.id === active.id
+                                      ? "bg-muted"
+                                      : "hover:bg-muted/50"
+                                  }`}
+                                  onClick={() => setSelectedRevisionId(rev.id)}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-medium">
+                                      v{rev.version} · {rev.title}
+                                    </div>
+                                    <div className="truncate text-muted-foreground">
+                                      {rev.source_agent}
+                                    </div>
+                                  </div>
+                                  <div className="shrink-0 tabular-nums text-muted-foreground">
+                                    {new Date(rev.created_at).toLocaleString()}
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="text-xs text-muted-foreground">
+                              Diff vs current (red removed, green added)
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={restoringRevision}
+                              onClick={() => void restoreRevision(active)}
+                            >
+                              {restoringRevision ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <RotateCcw className="size-3.5" />
+                              )}
+                              Restore v{active.version}
+                            </Button>
+                          </div>
+
+                          <pre className="max-h-[360px] overflow-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs leading-relaxed">
+                            {diff.map((line, idx) => (
+                              <div
+                                key={`${line.type}-${idx}`}
+                                className={
+                                  line.type === "add"
+                                    ? "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
+                                    : line.type === "del"
+                                      ? "bg-destructive/10 text-destructive"
+                                      : "text-foreground"
+                                }
+                              >
+                                <span className="mr-2 inline-block w-3 select-none text-muted-foreground">
+                                  {line.type === "add"
+                                    ? "+"
+                                    : line.type === "del"
+                                      ? "−"
+                                      : " "}
+                                </span>
+                                {line.text || " "}
+                              </div>
+                            ))}
+                          </pre>
+                        </div>
+                      );
+                    })()
+                  )}
                 </div>
               ) : (
                 <form
@@ -1308,6 +1603,16 @@ export default function MemoriesPage(): React.ReactElement {
                       ) : (
                         "Save changes"
                       )}
+                    </Button>
+                  </div>
+                ) : sheetMode === "history" ? (
+                  <div className="flex w-full items-center justify-end gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSheetMode("view")}
+                    >
+                      Back to view
                     </Button>
                   </div>
                 ) : (
