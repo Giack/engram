@@ -10,6 +10,7 @@ import {
 } from "./auth.js";
 import {
   ListMemoriesInputSchema,
+  ListMemoryRevisionsInputSchema,
   MintApiKeyInputSchema,
   ProjectArchiveInputSchema,
   ProvisionTenantInputSchema,
@@ -20,6 +21,7 @@ import {
   UpdateMemoryInputSchema,
   UpdateWorkspaceInputSchema,
   type ListMemoriesInput,
+  type ListMemoryRevisionsInput,
   type MintApiKeyInput,
   type ProjectArchiveInput,
   type ProvisionTenantInput,
@@ -83,6 +85,18 @@ export interface WorkspaceSummary {
 export interface MemoryListItem extends Memory {
   project_slug: string | null;
   has_embedding: boolean;
+}
+
+/** Snapshot row from `memory_revisions` (written before context updates). */
+export interface MemoryRevisionItem {
+  id: string;
+  memory_id: string;
+  /** 1-based index by created_at ascending (oldest = 1). */
+  version: number;
+  title: string;
+  content: string;
+  source_agent: string;
+  created_at: Date;
 }
 
 function mapApiKey(row: Record<string, unknown>): ApiKeySummary {
@@ -633,6 +647,83 @@ export async function listMemories(
           ...mapMemory(r),
           project_slug: (r.project_slug as string | null) ?? null,
           has_embedding: Boolean(r.has_embedding),
+        };
+      }),
+    };
+  });
+}
+
+/**
+ * List revision snapshots for a memory (newest first).
+ * Enforces workspace RLS via withTenantTx and projectAccessMode for project rows.
+ */
+export async function listMemoryRevisions(
+  pool: Pool,
+  auth: AuthContext,
+  rawInput: unknown,
+): Promise<{ revisions: MemoryRevisionItem[] }> {
+  requirePermission(auth, "read");
+  const input: ListMemoryRevisionsInput =
+    ListMemoryRevisionsInputSchema.parse(rawInput);
+
+  return withTenantTx(pool, auth, async (client) => {
+    const existing = await client.query<{
+      id: string;
+      scope: string;
+      project_id: string | null;
+    }>(
+      `
+      SELECT id, scope, project_id
+      FROM memories
+      WHERE id = $1
+      LIMIT 1
+      `,
+      [input.memory_id],
+    );
+    const row = existing.rows[0];
+    if (!row) {
+      throw new EngramError("not_found", "Memory not found", 404);
+    }
+    if (row.project_id) {
+      assertProjectAllowed(auth, String(row.project_id));
+    }
+    if (row.scope === "user" && !auth.allowUserLessonsRead) {
+      throw new EngramError("forbidden", "User lessons read not allowed", 403);
+    }
+
+    const res = await client.query(
+      `
+      SELECT
+        id,
+        memory_id,
+        title,
+        content,
+        source_agent,
+        created_at,
+        (COUNT(*) OVER ())::int
+          - (ROW_NUMBER() OVER (ORDER BY created_at DESC))::int
+          + 1 AS version
+      FROM memory_revisions
+      WHERE memory_id = $1
+      ORDER BY created_at DESC
+      LIMIT $2
+      `,
+      [input.memory_id, input.limit],
+    );
+
+    await meterRead(client, auth.workspaceId, 0);
+
+    return {
+      revisions: res.rows.map((r) => {
+        const rev = r as Record<string, unknown>;
+        return {
+          id: String(rev.id),
+          memory_id: String(rev.memory_id),
+          version: Number(rev.version),
+          title: String(rev.title),
+          content: String(rev.content),
+          source_agent: String(rev.source_agent),
+          created_at: new Date(rev.created_at as string | Date),
         };
       }),
     };
