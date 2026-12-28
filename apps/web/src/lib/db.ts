@@ -3,18 +3,29 @@ import pg, { type Pool } from "pg";
 let appPool: Pool | null = null;
 let adminPool: Pool | null = null;
 
-function requiredUrl(name: "DATABASE_APP_URL" | "DATABASE_URL"): string {
-  const app = process.env["DATABASE_APP_URL"]?.trim();
-  const admin = process.env["DATABASE_URL"]?.trim();
-  if (name === "DATABASE_APP_URL") {
-    const url = app || admin;
-    if (!url) {
-      throw new Error("DATABASE_APP_URL (or DATABASE_URL) is required");
-    }
-    return url;
+/**
+ * Resolve the app (RLS-enforced) connection string.
+ * In production, DATABASE_APP_URL is required unless ENGRAM_ALLOW_DB_FALLBACK=true,
+ * so a missing app URL never silently falls back to an admin/BYPASSRLS role.
+ */
+export function resolveAppDatabaseUrl(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const app = env["DATABASE_APP_URL"]?.trim();
+  const admin = env["DATABASE_URL"]?.trim();
+  const production = env["NODE_ENV"] === "production";
+  const allowFallback = env["ENGRAM_ALLOW_DB_FALLBACK"] === "true";
+
+  if (app) return app;
+
+  if (production && !allowFallback) {
+    throw new Error(
+      "DATABASE_APP_URL is required in production (refusing to fall back to DATABASE_URL, which may bypass RLS). Set ENGRAM_ALLOW_DB_FALLBACK=true only for explicit local/dev overrides.",
+    );
   }
+
   if (!admin) {
-    throw new Error("DATABASE_URL is required");
+    throw new Error("DATABASE_APP_URL (or DATABASE_URL) is required");
   }
   return admin;
 }
@@ -23,7 +34,7 @@ function requiredUrl(name: "DATABASE_APP_URL" | "DATABASE_URL"): string {
 export function getAppPool(): Pool {
   if (!appPool) {
     appPool = new pg.Pool({
-      connectionString: requiredUrl("DATABASE_APP_URL"),
+      connectionString: resolveAppDatabaseUrl(),
       max: Number(process.env["PG_POOL_MAX"] ?? "5"),
     });
   }
@@ -48,4 +59,10 @@ export function getAuthPool(): Pool {
     });
   }
   return adminPool;
+}
+
+/** Test helper — reset cached pools between unit tests. */
+export function resetDbPoolsForTests(): void {
+  appPool = null;
+  adminPool = null;
 }

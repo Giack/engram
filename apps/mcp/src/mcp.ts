@@ -95,15 +95,29 @@ function toolMarkdown(text: string, structured: unknown) {
 
 function toolError(err: unknown) {
   if (err instanceof EngramError) {
+    const payload: Record<string, unknown> = {
+      code: err.code,
+      message: err.message,
+    };
+    if (
+      err.causeDetail &&
+      typeof err.causeDetail === "object" &&
+      !Array.isArray(err.causeDetail)
+    ) {
+      const { headers: _headers, ...rest } = err.causeDetail as Record<
+        string,
+        unknown
+      >;
+      if (Object.keys(rest).length > 0) {
+        payload["details"] = rest;
+      }
+    }
     return {
       isError: true,
       content: [
         {
           type: "text",
-          text: JSON.stringify({
-            code: err.code,
-            message: err.message,
-          }),
+          text: JSON.stringify(payload),
         },
       ],
     };

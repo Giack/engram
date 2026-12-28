@@ -4,6 +4,7 @@ import {
   ADMIN_ROLES,
   assertProjectAllowed,
   isWorkspaceAdmin,
+  projectAccessMode,
   requirePermission,
   requireWorkspaceRole,
 } from "./auth.js";
@@ -415,7 +416,15 @@ export async function projectSetArchived(
   const input: ProjectArchiveInput = ProjectArchiveInputSchema.parse(rawInput);
 
   return withTenantTx(pool, auth, async (client) => {
-    if (auth.allowedProjectIds !== null) {
+    const access = projectAccessMode(auth.allowedProjectIds);
+    if (access.kind !== "all") {
+      if (access.kind === "none") {
+        throw new EngramError(
+          "forbidden",
+          "Not allowed to archive or restore this project",
+          403,
+        );
+      }
       const locked = await client.query<{ id: string }>(
         `
         SELECT id FROM projects
@@ -425,7 +434,7 @@ export async function projectSetArchived(
         [auth.workspaceId, input.slug],
       );
       const row = locked.rows[0];
-      if (!row || !auth.allowedProjectIds.includes(row.id)) {
+      if (!row || !access.ids.includes(row.id)) {
         throw new EngramError(
           "forbidden",
           "Not allowed to archive or restore this project",
@@ -500,9 +509,13 @@ export async function listMemories(
       return userIdx;
     };
 
+    const access = projectAccessMode(auth.allowedProjectIds);
     const scopeParts: string[] = [];
     for (const scope of new Set(input.scopes)) {
       if (scope === "project") {
+        if (access.kind === "none" && !projectId) {
+          continue;
+        }
         scopeParts.push(
           `(m.scope = 'project' AND m.workspace_id = $${ensureWsIdx()})`,
         );
@@ -538,6 +551,12 @@ export async function listMemories(
     if (projectId) {
       params.push(projectId);
       clauses.push(`m.project_id = $${params.length}`);
+    } else if (access.kind === "allowlist") {
+      // Restrict project-scoped rows to the allowlist when listing broadly.
+      params.push(access.ids);
+      clauses.push(
+        `(m.scope <> 'project' OR m.project_id = ANY($${params.length}::uuid[]))`,
+      );
     }
 
     if (input.tags && input.tags.length > 0) {

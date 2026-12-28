@@ -138,6 +138,20 @@ export class EngramError extends Error {
   }
 }
 
+/** Soft-archived projects are rejected by resolveProject (except list/unarchive). */
+export class ProjectArchivedError extends EngramError {
+  constructor(slug?: string) {
+    super(
+      "project_archived",
+      slug
+        ? `Project '${slug}' is archived`
+        : "Project is archived",
+      409,
+    );
+    this.name = "ProjectArchivedError";
+  }
+}
+
 export function isRlsViolation(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const e = err as { code?: string; message?: string };
