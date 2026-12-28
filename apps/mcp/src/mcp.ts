@@ -282,7 +282,7 @@ export async function handleJsonRpc(
           },
           serverInfo: {
             name: "engram",
-            version: "0.3.0",
+            version: "0.3.1",
           },
           instructions: SERVER_INSTRUCTIONS,
         };

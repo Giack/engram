@@ -1,7 +1,7 @@
 {
   "name": "engram",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "license": "AGPL-3.0-only",
   "description": "Engram — multi-tenant shared LLM memory MCP service",
   "packageManager": "pnpm@10.33.4",
@@ -10,6 +10,7 @@
     "typecheck": "pnpm --filter @engram/core typecheck && pnpm --filter @engram/mcp typecheck && pnpm --filter @engram/web typecheck",
     "test": "vitest run",
     "test:watch": "vitest",
+    "benchmark": "pnpm --filter @engram/core build && tsx benchmarks/run.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "backfill-embeddings": "tsx scripts/backfill-embeddings.ts",
     "db:backfill-embeddings": "tsx scripts/backfill-embeddings.ts",

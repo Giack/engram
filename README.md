@@ -227,9 +227,14 @@ export DATABASE_APP_URL=postgres://engram_app:engram_app_dev@127.0.0.1:5432/engr
 pnpm build
 pnpm typecheck
 pnpm test
+pnpm benchmark   # Engram vs flat MEMORY.md (see benchmarks/README.md)
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+
+### Benchmarks
+
+Reproducible **Engram vs flat `MEMORY.md`** measurements (bootstrap tokens, retrieval quality, expired/isolation leaks, latency) live under [`benchmarks/`](benchmarks/README.md). Run `pnpm benchmark` against the same test Postgres as `pnpm test`.
 
 ## License
 
