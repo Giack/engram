@@ -2,6 +2,11 @@
 
 Thanks for your interest in contributing to Engram!
 
+By participating in this project, you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md).
+For security vulnerabilities, please **do not** open a public issue — report them privately as described in [SECURITY.md](SECURITY.md).
+
+For large architectural or behavior changes, please open an issue first to discuss the design before submitting a pull request.
+
 ## Prerequisites
 
 - Node.js **22+** (with Corepack enabled: `corepack enable`)
@@ -41,12 +46,28 @@ pnpm test
 
 - Never edit an already-applied migration under `db/migrations/`.
 - Add a new timestamped, idempotent SQL migration (`YYYYMMDDHHMMSS_description.sql`).
-- Keep `FORCE ROW LEVEL SECURITY` enabled on all tenant tables and ensure grants apply to `engram_app`.
+- Keep `FORCE ROW LEVEL SECURITY` enabled on all tenant tables and preserve non-superuser `engram_app` (`NOBYPASSRLS`) tenant isolation; ensure grants apply to `engram_app`.
+
+## Commit Conventions
+
+Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages and PR titles:
+
+- `feat`: new feature
+- `fix`: bug fix
+- `docs`: documentation changes
+- `chore`: tooling, dependencies, or repository maintenance
+- `test`: adding or updating tests
+- `refactor`: code refactoring without behavior changes
+
+Optional scopes are encouraged (e.g. `feat(core): ...`, `fix(mcp): ...`, `fix(web): ...`, `chore(ci): ...`).
 
 ## Git & Pull Requests
 
-- Keep history **linear** using rebase (`git pull --rebase`, `git rebase main`); PRs are integrated with **rebase merge** (no merge commits).
-- Make sure `CI/verify` (`pnpm build`, `pnpm typecheck`, and `pnpm test`) passes on your PR.
+- All changes to `main` must go through a **Pull Request** — direct pushes and force-pushes are blocked.
+- Keep history **linear**; PRs are merged via **Squash and merge** (preferred) or **Rebase and merge** (merge commits are disabled).
+- Keep your PR branch up to date with `main` before merging (`git rebase origin/main` or GitHub's **Update branch** button).
+- Make sure the required GitHub Actions check **`verify`** (from `.github/workflows/ci.yml`: `sh -n db/docker/init-roles.sh`, `pnpm build`, `pnpm typecheck`, and `pnpm test`) passes on your PR.
+- Pull requests require review approval from a code owner (`@Giack`) and all review conversations resolved before merging.
 - Add or update unit/integration tests for behavior changes.
 - Never commit secrets, `.env*` files (other than `.env.example`), or personal credentials.
 
