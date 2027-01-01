@@ -11,14 +11,53 @@ import {
 import { openLocalStorage } from "../storage/local.js";
 import { normalizeMcpUrl } from "../storage/mcp-client.js";
 
-export type InitClient = "claude" | "cursor" | "codex" | "all";
+export type SingleInitClient =
+  | "claude"
+  | "cursor"
+  | "codex"
+  | "gemini"
+  | "vscode"
+  | "windsurf";
+export type InitClient = SingleInitClient | "all";
+
+export const ALL_INIT_CLIENTS: readonly SingleInitClient[] = [
+  "claude",
+  "cursor",
+  "codex",
+  "gemini",
+  "vscode",
+  "windsurf",
+];
+
+export function parseInitClients(raw?: string): SingleInitClient[] {
+  if (!raw || raw === "all") return [...ALL_INIT_CLIENTS];
+  const parts = raw
+    .split(",")
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
+  if (parts.length === 0 || parts.includes("all")) return [...ALL_INIT_CLIENTS];
+  const out: SingleInitClient[] = [];
+  for (const part of parts) {
+    if (!(ALL_INIT_CLIENTS as readonly string[]).includes(part)) {
+      throw new Error(
+        `Invalid --client: ${part}. Expected all or comma-separated list of: ${ALL_INIT_CLIENTS.join(", ")}.`,
+      );
+    }
+    const client = part as SingleInitClient;
+    if (!out.includes(client)) out.push(client);
+  }
+  return out;
+}
 
 export interface InitOptions {
-  client?: InitClient;
+  client?: InitClient | SingleInitClient[];
   cwd?: string;
   dataDir?: string;
   url?: string;
+  /** Optional explicit token written into MCP config headers (avoid env/OAuth auto-injection). */
   apiKey?: string;
+  /** Optional token used only when running `--import` in remote mode. */
+  importApiKey?: string;
   importPath?: string;
   from?: AdapterOption;
   projectSlug?: string;
@@ -37,6 +76,7 @@ export interface InitResult {
   dataDir?: string;
   files: InitFileChange[];
   codexSnippet?: string;
+  windsurfSnippet?: string;
   importResult?: ImportApplyResult;
 }
 
@@ -85,10 +125,41 @@ function buildCodexSnippet(opts: {
   return `codex mcp add engram -- npx -y @engram-team/cli mcp${extra}`;
 }
 
+function buildWindsurfSnippet(opts: {
+  mode: "local" | "remote";
+  url?: string;
+  dataDir?: string;
+}): string {
+  if (opts.mode === "remote") {
+    const endpoint = normalizeMcpUrl(opts.url!);
+    // Never echo raw Bearer API keys into terminal output.
+    return JSON.stringify({
+      mcpServers: {
+        engram: {
+          serverUrl: endpoint,
+        },
+      },
+    });
+  }
+  const args = ["-y", "@engram-team/cli", "mcp"];
+  if (opts.dataDir) {
+    args.push("--data-dir", resolve(opts.dataDir));
+  }
+  return JSON.stringify({
+    mcpServers: {
+      engram: {
+        command: "npx",
+        args,
+      },
+    },
+  });
+}
+
 function mergeMcpJson(
   filePath: string,
   serverConfig: Record<string, unknown>,
   dryRun: boolean,
+  rootKey: "mcpServers" | "servers" = "mcpServers",
 ): InitFileChange {
   let existing: Record<string, unknown> = {};
   const existed = existsSync(filePath);
@@ -105,15 +176,15 @@ function mergeMcpJson(
   }
 
   const existingServers =
-    existing["mcpServers"] &&
-    typeof existing["mcpServers"] === "object" &&
-    !Array.isArray(existing["mcpServers"])
-      ? (existing["mcpServers"] as Record<string, unknown>)
+    existing[rootKey] &&
+    typeof existing[rootKey] === "object" &&
+    !Array.isArray(existing[rootKey])
+      ? (existing[rootKey] as Record<string, unknown>)
       : {};
 
   const merged: Record<string, unknown> = {
     ...existing,
-    mcpServers: {
+    [rootKey]: {
       ...existingServers,
       engram: serverConfig,
     },
@@ -137,7 +208,12 @@ function mergeMcpJson(
  * PGLite storage (unless `--url` is passed for remote Team/Cloud mode).
  */
 export async function runInit(opts: InitOptions = {}): Promise<InitResult> {
-  const client: InitClient = opts.client ?? "all";
+  const clients: SingleInitClient[] = Array.isArray(opts.client)
+    ? opts.client
+    : !opts.client || opts.client === "all"
+      ? [...ALL_INIT_CLIENTS]
+      : [opts.client];
+  const has = (c: SingleInitClient) => clients.includes(c);
   const cwd = resolve(opts.cwd ?? process.cwd());
   const dryRun = Boolean(opts.dryRun);
   const mode: "local" | "remote" = opts.url ? "remote" : "local";
@@ -150,12 +226,27 @@ export async function runInit(opts: InitOptions = {}): Promise<InitResult> {
   });
 
   const files: InitFileChange[] = [];
-  if (client === "claude" || client === "all") {
+  if (has("claude")) {
     files.push(mergeMcpJson(join(cwd, ".mcp.json"), serverConfig, dryRun));
   }
-  if (client === "cursor" || client === "all") {
+  if (has("cursor")) {
     files.push(
       mergeMcpJson(join(cwd, ".cursor", "mcp.json"), serverConfig, dryRun),
+    );
+  }
+  if (has("vscode")) {
+    files.push(
+      mergeMcpJson(
+        join(cwd, ".vscode", "mcp.json"),
+        serverConfig,
+        dryRun,
+        "servers",
+      ),
+    );
+  }
+  if (has("gemini")) {
+    files.push(
+      mergeMcpJson(join(cwd, ".gemini", "settings.json"), serverConfig, dryRun),
     );
   }
 
@@ -164,11 +255,18 @@ export async function runInit(opts: InitOptions = {}): Promise<InitResult> {
     files,
   };
 
-  if (client === "codex" || client === "all") {
+  if (has("codex")) {
     result.codexSnippet = buildCodexSnippet({
       mode,
       url: opts.url,
       apiKey: opts.apiKey,
+      dataDir: opts.dataDir,
+    });
+  }
+  if (has("windsurf")) {
+    result.windsurfSnippet = buildWindsurfSnippet({
+      mode,
+      url: opts.url,
       dataDir: opts.dataDir,
     });
   }
@@ -199,8 +297,9 @@ export async function runInit(opts: InitOptions = {}): Promise<InitResult> {
       await local.close();
     }
   } else if (mode === "remote" && !dryRun && opts.importPath) {
-    if (!opts.apiKey) {
-      throw new Error("--api-key is required when importing in remote mode");
+    const remoteKey = opts.importApiKey ?? opts.apiKey;
+    if (!remoteKey) {
+      throw new Error("--api-key or 'engram login' is required when importing in remote mode");
     }
     const plan = planAgentImport(opts.from ?? "auto", {
       source: opts.importPath,
@@ -215,7 +314,7 @@ export async function runInit(opts: InitOptions = {}): Promise<InitResult> {
     result.importResult = await applyImportViaMcp(
       {
         url: opts.url!,
-        apiKey: opts.apiKey,
+        apiKey: remoteKey,
         skipUserLessons: opts.skipUserLessons,
       },
       plan,

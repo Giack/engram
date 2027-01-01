@@ -20,8 +20,11 @@ import {
   CURSOR_HOOK_MARKER,
   GIT_HOOK_END,
   GIT_HOOK_START,
+  MD_HOOK_END,
+  MD_HOOK_START,
   installHooks,
   openLocalStorage,
+  parseHookTargets,
   runHookPostCommit,
   runHookPreCompact,
   runHookSessionStart,
@@ -85,6 +88,16 @@ describe("native hooks installer & uninstaller", () => {
       "utf8",
     );
 
+    // Pre-existing user Markdown files (must preserve existing text)
+    writeFileSync(join(cwd, "AGENTS.md"), "# Existing Codex rules\n", "utf8");
+    writeFileSync(join(cwd, "GEMINI.md"), "# Existing Gemini rules\n", "utf8");
+    mkdirSync(join(cwd, ".github"), { recursive: true });
+    writeFileSync(
+      join(cwd, ".github/copilot-instructions.md"),
+      "# Existing Copilot rules\n",
+      "utf8",
+    );
+
     // Pre-existing Git post-commit hook
     const gitHookPath = join(cwd, ".git/hooks/post-commit");
     mkdirSync(join(cwd, ".git/hooks"), { recursive: true });
@@ -92,9 +105,20 @@ describe("native hooks installer & uninstaller", () => {
 
     // Install twice (second run must be idempotent)
     const first = installHooks({ cwd, projectSlug: "demo" });
+    expect(first.changes).toHaveLength(7);
     expect(first.changes.find((c) => c.target === "claude")?.action).toBe("updated");
     expect(first.changes.find((c) => c.target === "cursor")?.action).toBe("created");
+    expect(first.changes.find((c) => c.target === "codex")?.action).toBe("updated");
+    expect(first.changes.find((c) => c.target === "gemini")?.action).toBe("updated");
+    expect(first.changes.find((c) => c.target === "copilot")?.action).toBe("updated");
+    expect(first.changes.find((c) => c.target === "windsurf")?.action).toBe("created");
     expect(first.changes.find((c) => c.target === "git")?.action).toBe("updated");
+
+    expect(parseHookTargets("claude,codex,windsurf")).toEqual([
+      "claude",
+      "codex",
+      "windsurf",
+    ]);
 
     const second = installHooks({ cwd, projectSlug: "demo" });
     expect(second.changes.every((c) => c.action === "unchanged")).toBe(true);
@@ -117,6 +141,24 @@ describe("native hooks installer & uninstaller", () => {
     expect(cursorRule).toContain(CURSOR_HOOK_MARKER);
     expect(cursorRule).toContain("alwaysApply: true");
 
+    const windsurfRule = readFileSync(
+      join(cwd, ".windsurf/rules/engram-memory.md"),
+      "utf8",
+    );
+    expect(windsurfRule).toContain(CURSOR_HOOK_MARKER);
+    expect(windsurfRule).toContain("trigger: always_on");
+
+    for (const [rel, header] of [
+      ["AGENTS.md", "# Existing Codex rules"],
+      ["GEMINI.md", "# Existing Gemini rules"],
+      [".github/copilot-instructions.md", "# Existing Copilot rules"],
+    ] as const) {
+      const text = readFileSync(join(cwd, rel), "utf8");
+      expect(text).toContain(header);
+      expect(text).toContain(MD_HOOK_START);
+      expect(text).toContain(MD_HOOK_END);
+    }
+
     const postCommit = readFileSync(gitHookPath, "utf8");
     expect(postCommit).toContain("echo existing-git-hook");
     expect(postCommit).toContain(GIT_HOOK_START);
@@ -126,6 +168,16 @@ describe("native hooks installer & uninstaller", () => {
     // Uninstall leaves only user entries behind
     const removed = uninstallHooks({ cwd });
     expect(removed.changes.every((c) => c.action === "removed")).toBe(true);
+    expect(existsSync(join(cwd, ".windsurf/rules/engram-memory.md"))).toBe(false);
+    for (const [rel, header] of [
+      ["AGENTS.md", "# Existing Codex rules"],
+      ["GEMINI.md", "# Existing Gemini rules"],
+      [".github/copilot-instructions.md", "# Existing Copilot rules"],
+    ] as const) {
+      const text = readFileSync(join(cwd, rel), "utf8");
+      expect(text).toContain(header);
+      expect(text).not.toContain(MD_HOOK_START);
+    }
 
     const afterSettings = JSON.parse(
       readFileSync(join(cwd, ".claude/settings.json"), "utf8"),
