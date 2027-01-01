@@ -32,6 +32,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build @engram/core
+        run: pnpm --filter @engram/core build
+
       - name: Require DATABASE_URL secret
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
