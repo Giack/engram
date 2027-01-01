@@ -15,6 +15,13 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Next.js 15 fails to build under TypeScript 7 (TypeError: Cannot read properties of undefined (reading 'fileExists')).
+      - dependency-name: "typescript"
+        versions: [">=6.0.0"]
+      # Keep @types/node aligned with engines.node (22.x) to prevent using newer Node-only APIs.
+      - dependency-name: "@types/node"
+        versions: [">=23.0.0"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
