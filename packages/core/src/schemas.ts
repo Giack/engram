@@ -63,7 +63,7 @@ export const CodePathSchema = z
       return normalizeCodePath(value);
     } catch (err) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: err instanceof Error ? err.message : "Invalid code path",
       });
       return z.NEVER;

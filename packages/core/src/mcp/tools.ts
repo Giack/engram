@@ -10,90 +10,15 @@ import {
   UpsertContextInputSchema,
 } from "../schemas.js";
 
-/** Zod → JSON Schema (draft-07 subset) for MCP tool inputSchema. */
-function zodToJsonSchema(schema: z.ZodTypeAny): Record<string, unknown> {
-  if (schema instanceof z.ZodDefault) {
-    return zodToJsonSchema(schema._def.innerType as z.ZodTypeAny);
-  }
-  if (schema instanceof z.ZodOptional) {
-    return zodToJsonSchema(schema._def.innerType as z.ZodTypeAny);
-  }
-  if (schema instanceof z.ZodNullable) {
-    const inner = zodToJsonSchema(schema._def.innerType as z.ZodTypeAny);
-    const innerType = inner["type"];
-    if (typeof innerType === "string") {
-      return { ...inner, type: [innerType, "null"] };
-    }
-    return { anyOf: [inner, { type: "null" }] };
-  }
-  if (schema instanceof z.ZodEffects) {
-    return zodToJsonSchema(schema._def.schema as z.ZodTypeAny);
-  }
-  if (schema instanceof z.ZodObject) {
-    const shape = schema.shape as Record<string, z.ZodTypeAny>;
-    const properties: Record<string, unknown> = {};
-    const required: string[] = [];
-    for (const [key, value] of Object.entries(shape)) {
-      properties[key] = zodToJsonSchema(value);
-      const isOptional =
-        value instanceof z.ZodOptional ||
-        value instanceof z.ZodDefault ||
-        (value instanceof z.ZodEffects &&
-          ((value._def.schema as z.ZodTypeAny) instanceof z.ZodOptional ||
-            (value._def.schema as z.ZodTypeAny) instanceof z.ZodDefault));
-      if (!isOptional) required.push(key);
-    }
-    return {
-      type: "object",
-      properties,
-      ...(required.length ? { required } : {}),
-      additionalProperties: false,
-    };
-  }
-  if (schema instanceof z.ZodString) {
-    const out: Record<string, unknown> = { type: "string" };
-    if (schema._def.checks) {
-      for (const c of schema._def.checks) {
-        if (c.kind === "uuid") out["format"] = "uuid";
-        if (c.kind === "datetime") out["format"] = "date-time";
-        if (c.kind === "min") out["minLength"] = c.value;
-        if (c.kind === "max") out["maxLength"] = c.value;
-        if (c.kind === "regex") out["pattern"] = c.regex.source;
-      }
-    }
-    return out;
-  }
-  if (schema instanceof z.ZodNumber) {
-    const out: Record<string, unknown> = { type: "number" };
-    if (schema._def.checks) {
-      for (const c of schema._def.checks) {
-        if (c.kind === "int") out["type"] = "integer";
-        if (c.kind === "min") out["minimum"] = c.value;
-        if (c.kind === "max") out["maximum"] = c.value;
-      }
-    }
-    return out;
-  }
-  if (schema instanceof z.ZodBoolean) {
-    return { type: "boolean" };
-  }
-  if (schema instanceof z.ZodArray) {
-    const out: Record<string, unknown> = {
-      type: "array",
-      items: zodToJsonSchema(schema._def.type as z.ZodTypeAny),
-    };
-    if (schema._def.minLength?.value !== undefined) {
-      out["minItems"] = schema._def.minLength.value;
-    }
-    if (schema._def.maxLength?.value !== undefined) {
-      out["maxItems"] = schema._def.maxLength.value;
-    }
-    return out;
-  }
-  if (schema instanceof z.ZodEnum) {
-    return { type: "string", enum: schema._def.values };
-  }
-  return {};
+/** Zod v4 → JSON Schema (draft-07) for MCP tool inputSchema. */
+function zodToJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  const json = z.toJSONSchema(schema, {
+    target: "draft-7",
+    io: "input",
+    unrepresentable: "any",
+  }) as Record<string, unknown>;
+  const { $schema: _meta, ...rest } = json;
+  return rest;
 }
 
 export interface ToolDef {

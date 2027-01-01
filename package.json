@@ -1,7 +1,7 @@
 {
   "name": "engram",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.5.1",
   "license": "Apache-2.0",
   "description": "Engram — multi-tenant shared LLM memory MCP service",
   "packageManager": "pnpm@10.33.4",
@@ -30,11 +30,18 @@
   "devDependencies": {
     "@types/node": "^22.15.0",
     "@types/pg": "^8.15.0",
-    "tsx": "^4.19.0",
+    "tsx": "^4.23.18",
     "typescript": "^5.8.0",
-    "vitest": "^3.1.0"
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=20"
+  },
+  "pnpm": {
+    "overrides": {
+      "postcss": "^8.5.35",
+      "minimatch": "^11.0.25",
+      "@isaacs/nonrecursive-glob-match": "^1.1.11"
+    }
   }
 }
