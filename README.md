@@ -7,11 +7,13 @@
 </p>
 
 <p align="center">
-  <strong>Team-safe shared memory for Claude Code, Cursor &amp; Codex.</strong><br />
+  <strong>Team-safe shared memory for Claude Code, Cursor, Codex, Gemini CLI &amp; Copilot.</strong><br />
   Stop leaking secrets, burning context tokens, and feeding stale decisions to your coding agents.
 </p>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/@engram-team/cli"><img alt="npm: @engram-team/cli" src="https://img.shields.io/npm/v/@engram-team/cli?label=%40engram-team%2Fcli&color=cb3837" /></a>
+  <a href="https://github.com/Giack/engram/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Giack/engram/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" /></a>
   <a href="benchmarks/README.md"><img alt="Benchmarks" src="https://img.shields.io/badge/bootstrap%20tokens--90%25%20to%20--97%25-brightgreen.svg" /></a>
 </p>
@@ -58,17 +60,17 @@ Trust checks (`v0.4.0`): changed-decision top-1 **1.00** (superseded excluded by
 | **MCP tool surface** | N/A | Dozens / 100+ tools | **8 typed tools + 2-layer progressive disclosure** |
 | **License** | — | MIT | **Apache-2.0** |
 
-If you want a Markdown-first personal second brain for email, calendar, meetings, and notes, GBrain is great. Engram is built specifically for **engineering teams** running Claude Code, Cursor, Codex, and Copilot against shared repositories where **tenant isolation, secret hygiene, prompt-injection safety, and token budgets** are non-negotiable.
+If you want a Markdown-first personal second brain for email, calendar, meetings, and notes, GBrain is great. Engram is built specifically for **engineering teams** running Claude Code, Cursor, Codex, Gemini CLI, Copilot, and Windsurf against shared repositories where **tenant isolation, secret hygiene, prompt-injection safety, and token budgets** are non-negotiable.
 
 ## Features
 
-- **Local-first CLI (`@engram-team/cli`)**: embedded PGLite using the *exact same PostgreSQL schema and migrations* as Team/Cloud Postgres — zero SQL dialect forks
-- **Native agent & git hooks (`engram hooks install`)**: auto-inject compact briefs on Claude Code `SessionStart`, auto-save `handoff/latest` on `PreCompact`, add Cursor rules, and flag code drift on Git `post-commit`
+- **Local-first CLI (`@engram-team/cli`)**: embedded PGLite using the *exact same PostgreSQL schema and migrations* as Team/Cloud Postgres (zero SQL dialect forks), plus native OAuth 2.1 browser login (`engram login`, `whoami`, `logout` with auto-refreshing tokens in `~/.engram/credentials.json` — no manual API keys needed for interactive dev)
+- **Cross-tool setup &amp; native hooks (`engram init` / `engram hooks install`)**: configure Claude Code, Cursor, VS Code/Copilot, Gemini CLI/Antigravity, Codex, and Windsurf in one command; auto-inject compact briefs on Claude Code `SessionStart`, auto-save `handoff/latest` on `PreCompact`, write managed rule/instruction blocks (`AGENTS.md`, `GEMINI.md`, `.cursor/rules/engram-memory.mdc`, `.github/copilot-instructions.md`, `.windsurf/rules/engram-memory.md`), and flag code drift on Git `post-commit`
 - **Code-grounded memory & PR drift detection**: link decisions and incidents to repo paths/globs (`code_refs`), prioritize relevant memories with `paths`, and run `engram check-drift` or the [GitHub Action](docs/github-action-drift.md) to flag stale team memories on every PR
 - **8 typed MCP tools** with 2-layer progressive disclosure (`memory_get_brief` compact index → `memory_get(ids)` on demand)
 - **Hard multi-tenant isolation** via PostgreSQL `FORCE ROW LEVEL SECURITY` (`engram_app` non-superuser role, transaction-local `set_config(..., true)`)
 - **Three clean memory scopes**: `project` (shared per project), `workspace` (shared team lessons), `user` (private personal overlay across workspaces)
-- **Web Dashboard & OAuth 2.1 AS** (`apps/web`): Better Auth + Organizations, PKCE (`S256`), Dynamic Client Registration, EdDSA JWKS, API key management, memory/project browser, dark/light theme
+- **Web Dashboard & OAuth 2.1 AS** (`apps/web`): Better Auth + Organizations, PKCE (`S256`), Dynamic Client Registration, EdDSA JWKS, API key management, Trust/ROI/Drift metrics (estimated bootstrap token savings, secret blocks, stale `code_refs` drift status, one-click Verify/Supersede), memory/project browser, dark/light theme
 - **Hybrid search** (PostgreSQL FTS + optional `pgvector` `halfvec(1536)` RRF) with recency decay and structured filters (`memory_type`, date range, tags)
 - **Secret guardrail & memory lifecycle**: deterministic credential scanning (`block` / `redact` / `off` per workspace), near-duplicate lesson detection (`similar_memories` / `supersedes_id`), and optional TTL (`expires_at` / `ttl_seconds`)
 - **Zero lock-in**: import from Claude Code, Codex, Grok Build, Cursor, and Markdown; export back to clean Markdown + YAML frontmatter anytime; compile compact `CLAUDE.md` / `AGENTS.md` / `.cursor/rules/engram.mdc`
@@ -78,7 +80,7 @@ If you want a Markdown-first personal second brain for email, calendar, meetings
 ### Option A: Local Mode (10 seconds — no Docker, embedded PGLite)
 
 ```bash
-# 1. Configure .mcp.json & .cursor/mcp.json and bootstrap local DB (~/.engram/pgdata)
+# 1. Configure cross-tool LLM clients (Claude Code, Cursor, VS Code, Gemini CLI, Codex, Windsurf) and bootstrap local DB (~/.engram/pgdata)
 npx @engram-team/cli init
 
 # 2. (Optional) Import your existing agent memories
@@ -90,15 +92,18 @@ npx @engram-team/cli export --out ./memory-backup
 # 4. Compile compact static rules from status/current + handoff/latest + pinned lessons
 npx @engram-team/cli compile-rules --target claude --project my-app
 
-# 5. Install native hooks (Claude Code SessionStart/PreCompact, Cursor rule, Git post-commit)
+# 5. Install cross-tool LLM & Git hooks (Claude, Cursor, Codex, Gemini, Copilot, Windsurf, Git post-commit)
 npx @engram-team/cli hooks install
 
 # 6. Check code-grounded memories for staleness against git changes (or run in PR CI)
 npx @engram-team/cli check-drift --base origin/main
 
-# 7. Later, promote your local DB to a Team Docker / Cloud Engram server
-npx @engram-team/cli push --url https://engram.example.com/mcp --api-key sk_...
+# 7. Later, authenticate via browser OAuth 2.1 (no API key needed) and promote local DB to Team / Cloud
+npx @engram-team/cli login --url https://engram.example.com/mcp
+npx @engram-team/cli push --url https://engram.example.com/mcp
 ```
+
+> Headless CI and automation scripts can bypass browser login by passing `--api-key sk_...` or setting `ENGRAM_API_KEY`.
 
 ### Option B: Team Self-Host (Docker Compose — 2 minutes)
 
@@ -176,9 +181,34 @@ Apply database migrations with `pnpm db:migrate` (or trigger `.github/workflows/
 
 ## Connect Your Coding Agent
 
-Replace `ENGRAM_URL` (e.g. `http://localhost:8787` or `https://engram.example.com`) and `ENGRAM_API_KEY` (`sk_…` minted in the dashboard). Clients supporting MCP OAuth 2.1 can connect directly to `ENGRAM_URL/mcp` without an API key.
+Configure all supported coding agents in one command — zero boilerplate, no secrets written into repo config files:
 
-**Claude Code** — `.mcp.json` (generated automatically by `npx @engram-team/cli init`):
+```bash
+# Local mode (embedded PGLite, zero Docker)
+npx @engram-team/cli init
+npx @engram-team/cli hooks install
+
+# Team / Cloud mode (OAuth 2.1 browser flow — auto-refreshing credentials in ~/.engram/credentials.json)
+npx @engram-team/cli login --url https://engram.example.com/mcp
+npx @engram-team/cli init --url https://engram.example.com/mcp
+npx @engram-team/cli hooks install --url https://engram.example.com/mcp
+```
+
+`engram init` **never** copies `ENGRAM_API_KEY` or stored OAuth tokens into repository config files unless you explicitly pass `--api-key`. You can scope either command with `--client` / `--target` (e.g. `--target claude,cursor,git`).
+
+### Cross-Tool Support Matrix
+
+| Tool | Target flag | `engram init` | `engram hooks install` |
+| --- | --- | --- | --- |
+| **Claude Code** | `claude` | `.mcp.json` | `.claude/settings.json` (`SessionStart` + `PreCompact`) |
+| **Cursor** | `cursor` | `.cursor/mcp.json` | `.cursor/rules/engram-memory.mdc` |
+| **Codex** | `codex` | Prints `codex mcp add` command | `AGENTS.md` (managed block) |
+| **Gemini CLI / Antigravity** | `gemini` | `.gemini/settings.json` | `GEMINI.md` (managed block) |
+| **VS Code / GitHub Copilot** | `vscode` / `copilot` | `.vscode/mcp.json` | `.github/copilot-instructions.md` (managed block) |
+| **Windsurf** | `windsurf` | Prints `~/.codeium/windsurf/mcp_config.json` snippet | `.windsurf/rules/engram-memory.md` |
+| **Git** | `git` | — | `.git/hooks/post-commit` (non-blocking drift check) |
+
+**Manual / headless API-key setup:** replace `ENGRAM_URL` (e.g. `http://localhost:8787` or `https://engram.example.com`) and `ENGRAM_API_KEY` (`sk_…` minted in the dashboard) when configuring clients without OAuth 2.1:
 
 ```json
 {
@@ -192,10 +222,6 @@ Replace `ENGRAM_URL` (e.g. `http://localhost:8787` or `https://engram.example.co
 }
 ```
 
-**Codex** — remote Streamable HTTP MCP server pointing at `http://localhost:8787/mcp` with `Authorization: Bearer ENGRAM_API_KEY` (or OAuth 2.1), or local stdio via `codex mcp add engram -- npx -y @engram-team/cli mcp`.
-
-**Cursor / Antigravity / GitHub Copilot / Grok** — add a Streamable HTTP MCP server with URL `http://localhost:8787/mcp` and header `Authorization: Bearer ENGRAM_API_KEY`.
-
 **Agent Skill (`SKILL.md`)** — download locally or read via MCP (`skills/list` / `resources/read` on `skill://shared-memory/SKILL.md`):
 
 ```bash
@@ -206,11 +232,11 @@ curl -fsSL http://localhost:8787/skills/shared-memory/SKILL.md -o SKILL.md
 
 | Tool | Purpose |
 | --- | --- |
-| `memory_get_brief` | Token-budgeted project brief (`detail=compact`, `format=markdown` default; optional `task_hint`). Index/body lines include provenance, supersedes markers, and untrusted fences for `origin=external_unverified` |
+| `memory_get_brief` | Token-budgeted project brief (`detail=compact`, `format=markdown` default; optional `task_hint` and `paths` for code-grounded prioritization). Index/body lines include provenance, supersedes markers, and untrusted fences for `origin=external_unverified` |
 | `memory_get` | Layer 2 UUID fetch (1–20 ids) to expand indexed entries from a compact brief (provenance + origin + supersedes markers) |
-| `memory_search` | Hybrid FTS + optional `halfvec(1536)` RRF search with recency decay and filters (`tags`, `memory_type`, `updated_after`/`updated_before`, `include_expired`, `include_superseded`) |
-| `memory_upsert_context` | Idempotent project context upsert by logical key (`handoff/latest` for session handoffs; optional `origin`, `memory_type`, `expires_at`/`ttl_seconds`; secret guardrail enforced) |
-| `memory_save_lesson` | Save lesson with `scope=workspace` (default) or `scope=user` (RLS-enforced; optional `origin`, `pinned`, `memory_type`, TTL, `dedupe`, `supersedes_id`; returns `similar_memories`) |
+| `memory_search` | Hybrid FTS + optional `halfvec(1536)` RRF search with recency decay and filters (`tags`, `paths`, `memory_type`, `updated_after`/`updated_before`, `include_expired`, `include_superseded`). Results include `code_refs`, provenance, and untrusted fences when applicable |
+| `memory_upsert_context` | Idempotent project context upsert by logical key (`handoff/latest` for session handoffs; optional `code_refs` for PR drift detection, `expected_version` optimistic concurrency, `origin`, `memory_type`, `expires_at`/`ttl_seconds`; secret guardrail enforced) |
+| `memory_save_lesson` | Save lesson with `scope=workspace` (default) or `scope=user` (RLS-enforced; optional `code_refs` for PR drift detection, `origin`, `pinned`, `memory_type`, TTL, `dedupe`, `supersedes_id`; returns `similar_memories`) |
 | `memory_archive` | Archive or supersede a memory |
 | `project_list` | List workspace projects (hides archived unless `include_archived=true`; allowlist-aware) |
 | `project_upsert` | Create or update a project by slug |
@@ -253,17 +279,17 @@ Transport auto-selects **MCP HTTP** when `ENGRAM_URL` / `--url` is set, otherwis
 ```
 skills/shared-memory/SKILL.md   # Agent skill SSOT (synced into apps/mcp & packages/cli)
 packages/core/                  # Driver-agnostic DbPool, MCP engine, importers, trust, secrets, ops
-packages/cli/                   # @engram-team/cli (audit, init, mcp stdio, export, compile-rules, push; PGLite isolated here)
+packages/cli/                   # @engram-team/cli (audit, init, login/logout/whoami, hooks, check-drift, mcp stdio, import, export, compile-rules, push; PGLite isolated here)
 apps/mcp/                       # Stateless Hono Streamable HTTP MCP server (Node / Docker / Vercel)
 apps/web/                       # Next.js App Router dashboard + Better Auth OAuth 2.1 AS
 scripts/                        # Migrator, embedding backfill, asset sync, legacy wrappers
 db/migrations/                  # PostgreSQL DDL + FORCE RLS (+ Better Auth / OAuth tables)
-tests/                          # RLS isolation gates, PGLite & CLI tests, MCP HTTP e2e, benchmarks
+tests/                          # RLS isolation gates, PGLite & CLI tests, MCP HTTP e2e, Docker Compose full-stack E2E (docker-compose.e2e.yml + scripts/e2e-docker.ts), benchmarks
 ```
 
 - **Database-enforced multi-tenancy**: `projects`, `memories`, `memory_revisions`, and `usage_monthly` use `FORCE ROW LEVEL SECURITY`. Every runtime query runs via `withTenantTx`, setting `app.workspace_id`, `app.user_id`, `app.allow_user_read`, and `app.allow_user_write` with `set_config(..., true)` (transaction-local, safe under PgBouncer / Supavisor).
 - **Clean local/cloud boundary**: `@electric-sql/pglite` lives exclusively inside `packages/cli`. `packages/core`, `apps/mcp`, and `apps/web` carry zero PGLite/WASM dependencies.
-- **Scoped credentials**: API keys are stored as SHA-256 hashes only (`sk_…` shown once). Personal lesson writes (`scope=user`) are enforced by RLS and disabled by default on OAuth tokens.
+- **Scoped credentials**: API keys are stored as SHA-256 hashes only (`sk_…` shown once). CLI OAuth 2.1 tokens are stored in `~/.engram/credentials.json` (`0600` permissions) using RFC 9728/8414 discovery + Dynamic Client Registration + PKCE `S256` with automatic `refresh_token` rotation; `ENGRAM_API_KEY` / `--api-key` override stored OAuth for headless CI. Personal lesson writes (`scope=user`) are enforced by RLS and disabled by default on OAuth tokens.
 - **Dual-auth (`AUTH_MODE=dual`)**: accepts both opaque API keys and Better Auth OAuth 2.1 JWTs (verified via JWKS, `/.well-known/oauth-protected-resource`, RFC 9728).
 - **Optional embeddings**: disabled by default (`embeddings_mode=none`, pure FTS). Schema uses `halfvec(1536)` — use a **1536-dim** model (e.g. `openai/text-embedding-3-small` or a 1536-dim Ollama/TEI model; 768-dim models such as `nomic-embed-text` are incompatible).
 
@@ -274,6 +300,8 @@ See [SECURITY.md](SECURITY.md) for vulnerability reporting.
 | Variable | Purpose |
 | --- | --- |
 | `ENGRAM_DATA_DIR` | Override local CLI PGLite data dir (default `~/.engram/pgdata`) |
+| `ENGRAM_URL` | Remote Engram MCP endpoint URL for CLI commands (`--url` override) |
+| `ENGRAM_API_KEY` | Bearer API key for headless CI/automation (overrides stored OAuth login) |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Docker Compose Postgres admin credentials (use URL-safe passwords) |
 | `ENGRAM_APP_PASSWORD` | Password for the non-superuser `engram_app` RLS role |
 | `ALLOW_SIGNUPS` | Web signup toggle (`true` default; `false`/`0`/`no`/`off` disables registrations) |
@@ -307,6 +335,9 @@ pnpm benchmark -- --pglite   # zero-setup benchmark vs flat MEMORY.md
 export DATABASE_URL=postgres://engram_admin:engram_admin_dev@127.0.0.1:5432/engram_test
 export DATABASE_APP_URL=postgres://engram_app:engram_app_dev@127.0.0.1:5432/engram_test
 pnpm test
+
+# Full-stack Docker Compose E2E suite (Postgres + MCP + Web + fake-project CLI)
+pnpm test:e2e:docker
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
