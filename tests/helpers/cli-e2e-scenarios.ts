@@ -84,13 +84,36 @@ function countFilesRecursive(dir: string): number {
   return total;
 }
 
+async function fetchWithSocketRetry(
+  url: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (!headers.has("connection")) {
+    headers.set("connection", "close");
+  }
+  const reqInit: RequestInit = { ...init, headers };
+  try {
+    return await fetch(url, reqInit);
+  } catch (err) {
+    const code =
+      err instanceof TypeError && err.cause && typeof err.cause === "object"
+        ? (err.cause as { code?: string }).code
+        : undefined;
+    if (code === "UND_ERR_SOCKET" || code === "ECONNRESET") {
+      return await fetch(url, reqInit);
+    }
+    throw err;
+  }
+}
+
 async function mcpToolCall(
   mcpUrl: string,
   apiKey: string,
   name: string,
   args: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
-  const res = await fetch(mcpUrl, {
+  const res = await fetchWithSocketRetry(mcpUrl, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -586,7 +609,7 @@ export async function runFakeProjectsCliE2e(opts: CliE2eOptions): Promise<void> 
     // 8. Optional Web dashboard REST + SSR checks
     if (opts.webUrl && opts.cookieHeader) {
       log("e2e: testing web dashboard API & SSR pages...");
-      const listRes = await fetch(
+      const listRes = await fetchWithSocketRetry(
         `${opts.webUrl}/api/memories?project_slug=alpha-api`,
         { headers: { cookie: opts.cookieHeader } },
       );
@@ -597,7 +620,7 @@ export async function runFakeProjectsCliE2e(opts: CliE2eOptions): Promise<void> 
       const authMem = listJson.memories.find((m) => m.logical_key === "decisions/auth");
       assert.ok(authMem, "decisions/auth missing from dashboard /api/memories");
 
-      const verifyRes = await fetch(`${opts.webUrl}/api/memories/${authMem.id}`, {
+      const verifyRes = await fetchWithSocketRetry(`${opts.webUrl}/api/memories/${authMem.id}`, {
         method: "PATCH",
         headers: {
           cookie: opts.cookieHeader,
@@ -609,7 +632,7 @@ export async function runFakeProjectsCliE2e(opts: CliE2eOptions): Promise<void> 
       assert.equal(verifyRes.status, 200, `PATCH mark_verified returned ${verifyRes.status}`);
 
       for (const route of ["/dashboard", "/memories"]) {
-        const pageRes = await fetch(`${opts.webUrl}${route}`, {
+        const pageRes = await fetchWithSocketRetry(`${opts.webUrl}${route}`, {
           headers: { cookie: opts.cookieHeader },
         });
         assert.equal(pageRes.status, 200, `GET ${route} returned ${pageRes.status}`);
