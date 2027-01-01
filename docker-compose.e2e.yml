@@ -1,0 +1,103 @@
+# Isolated Docker Compose stack for end-to-end verification (`pnpm test:e2e:docker`).
+# Uses non-default localhost ports and does NOT expose Postgres port 5432 to avoid conflicts.
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-engram_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-e2e_admin_pw}
+      POSTGRES_DB: ${POSTGRES_DB:-engram_e2e}
+      ENGRAM_APP_PASSWORD: ${ENGRAM_APP_PASSWORD:-e2e_app_pw}
+    volumes:
+      - engram_e2e_pgdata:/var/lib/postgresql/data
+      - ./db/docker/init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 5s
+      retries: 15
+      start_period: 5s
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: mcp
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-engram_admin}:${POSTGRES_PASSWORD:-e2e_admin_pw}@db:5432/${POSTGRES_DB:-engram_e2e}
+    entrypoint: ["node", "/app/migrate-dist/migrate.js"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  engram-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: web
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-engram_admin}:${POSTGRES_PASSWORD:-e2e_admin_pw}@db:5432/${POSTGRES_DB:-engram_e2e}
+      DATABASE_APP_URL: postgres://engram_app:${ENGRAM_APP_PASSWORD:-e2e_app_pw}@db:5432/${POSTGRES_DB:-engram_e2e}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-e2e-only-better-auth-secret-32chars-minimum}
+      BETTER_AUTH_URL: http://127.0.0.1:${E2E_WEB_PORT:-13000}
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:${E2E_WEB_PORT:-13000}
+      OAUTH_ISSUER: http://127.0.0.1:${E2E_WEB_PORT:-13000}
+      MCP_RESOURCE_URL: http://127.0.0.1:${E2E_MCP_PORT:-18787}/mcp
+      ALLOW_SIGNUPS: "true"
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+    ports:
+      - "127.0.0.1:${E2E_WEB_PORT:-13000}:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:3000/api/healthz | grep -q '\"ok\":true'",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+
+  engram-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: mcp
+    environment:
+      DATABASE_APP_URL: postgres://engram_app:${ENGRAM_APP_PASSWORD:-e2e_app_pw}@db:5432/${POSTGRES_DB:-engram_e2e}
+      PORT: "8787"
+      HOST: "0.0.0.0"
+      SKIP_MIGRATE: "1"
+      AUTH_MODE: dual
+      OAUTH_ISSUER: http://127.0.0.1:${E2E_WEB_PORT:-13000}
+      OAUTH_JWKS_URL: http://engram-web:3000/api/auth/jwks
+      MCP_RESOURCE_URL: http://127.0.0.1:${E2E_MCP_PORT:-18787}/mcp
+    ports:
+      - "127.0.0.1:${E2E_MCP_PORT:-18787}:8787"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      engram-web:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:8787/healthz | grep -q '\"ok\":true'",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  engram_e2e_pgdata:

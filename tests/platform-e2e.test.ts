@@ -23,12 +23,15 @@ import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { runFakeProjectsCliE2e } from "./helpers/cli-e2e-scenarios.js";
 import { ADMIN_URL, APP_URL, resetAndMigrate } from "./helpers/db.js";
 
 const ROOT = process.cwd();
 const MCP_ENTRY = join(ROOT, "apps/mcp/dist/node.js");
 const WEB_BUILD_ID = join(ROOT, "apps/web/.next/BUILD_ID");
-const HAS_BUILDS = existsSync(MCP_ENTRY) && existsSync(WEB_BUILD_ID);
+const CLI_BIN = join(ROOT, "packages/cli/dist/bin.js");
+const HAS_BUILDS =
+  existsSync(MCP_ENTRY) && existsSync(WEB_BUILD_ID) && existsSync(CLI_BIN);
 
 async function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -1088,6 +1091,16 @@ describe.skipIf(!HAS_BUILDS)(
         after2.structuredContent?.["projects"] as { slug: string }[]
       ).length;
       expect(count2).toBe(count1);
+    });
+
+    it("8. Bundled CLI E2E against live apps/mcp + apps/web on fake git projects", async () => {
+      await runFakeProjectsCliE2e({
+        mcpUrl: `${mcpUrl}/mcp`,
+        webUrl,
+        apiKey: alicePersonalWriteKey,
+        cookieHeader: alice().cookieHeader(),
+        cliBin: CLI_BIN,
+      });
     });
   },
 );
