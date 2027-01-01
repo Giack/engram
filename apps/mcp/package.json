@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@engram/core": "workspace:*",
-    "@hono/node-server": "^1.14.0",
+    "@hono/node-server": "^2.1.6",
     "@vercel/oidc": "^6.0.6",
     "hono": "^4.7.0",
     "pg": "^8.14.0",
