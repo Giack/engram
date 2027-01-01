@@ -15,18 +15,23 @@ export const UNTRUSTED_DATA_NOTE =
 export interface SupersedesRef {
   id: string;
   title: string;
-  updated_at: Date;
+  updated_at: Date | string;
 }
 
 /** YYYY-MM-DD in UTC (compact provenance). */
-export function formatDateOnly(date: Date): string {
+export function formatDateOnly(date: Date | string): string {
+  if (typeof date === "string") {
+    const trimmed = date.trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
+    return new Date(trimmed).toISOString().slice(0, 10);
+  }
   return date.toISOString().slice(0, 10);
 }
 
 /** Readable provenance for full Markdown bodies / get headings. */
 export function formatProvenance(
   sourceAgent: string,
-  updatedAt: Date,
+  updatedAt: Date | string,
 ): string {
   const src =
     sourceAgent.length > 16 ? `${sourceAgent.slice(0, 15)}…` : sourceAgent;
@@ -40,7 +45,7 @@ export function formatProvenance(
  */
 export function formatProvenanceCompact(
   sourceAgent: string,
-  updatedAt: Date,
+  updatedAt: Date | string,
 ): string {
   const src =
     sourceAgent.replace(/[^a-zA-Z0-9]/g, "").slice(0, 1).toLowerCase() || "s";
@@ -105,7 +110,7 @@ export function renderMemoryBody(opts: {
 /** Compact metadata suffixes for index / heading lines. */
 export function formatResultMeta(opts: {
   sourceAgent: string;
-  updatedAt: Date;
+  updatedAt: Date | string;
   origin: MemoryOrigin;
   supersedes?: SupersedesRef | null;
   supersededBy?: string | null;

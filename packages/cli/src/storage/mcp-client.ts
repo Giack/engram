@@ -19,6 +19,10 @@ export interface RemoteMcpClient {
     name: string,
     args?: Record<string, unknown>,
   ): Promise<T>;
+  callToolText(
+    name: string,
+    args?: Record<string, unknown>,
+  ): Promise<string>;
 }
 
 export function normalizeMcpUrl(raw: string): string {
@@ -37,10 +41,10 @@ export function createRemoteMcpClient(
   const endpoint = normalizeMcpUrl(opts.url);
   let nextId = 1;
 
-  async function callTool<T = Record<string, unknown>>(
+  async function requestToolResult(
     name: string,
     args: Record<string, unknown> = {},
-  ): Promise<T> {
+  ): Promise<NonNullable<McpToolCallResponse["result"]>> {
     const res = await fetchImpl(endpoint, {
       method: "POST",
       headers: {
@@ -90,6 +94,15 @@ export function createRemoteMcpClient(
       throw new Error(`MCP tool ${name} failed: ${errText}`);
     }
 
+    return toolRes;
+  }
+
+  async function callTool<T = Record<string, unknown>>(
+    name: string,
+    args: Record<string, unknown> = {},
+  ): Promise<T> {
+    const toolRes = await requestToolResult(name, args);
+
     if (toolRes.structuredContent !== undefined) {
       return toolRes.structuredContent as T;
     }
@@ -102,5 +115,13 @@ export function createRemoteMcpClient(
     return {} as T;
   }
 
-  return { endpoint, callTool };
+  async function callToolText(
+    name: string,
+    args: Record<string, unknown> = {},
+  ): Promise<string> {
+    const toolRes = await requestToolResult(name, args);
+    return toolRes.content?.[0]?.text ?? "";
+  }
+
+  return { endpoint, callTool, callToolText };
 }
