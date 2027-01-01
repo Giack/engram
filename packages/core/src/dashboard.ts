@@ -780,6 +780,10 @@ export async function updateMemory(
       input.memory_type !== undefined
         ? input.memory_type
         : ((prev.memory_type as MemoryType | null) ?? null);
+    const origin =
+      input.origin !== undefined
+        ? input.origin
+        : mapMemory(prev).origin;
     const expiresAt =
       input.expires_at !== undefined
         ? input.expires_at === null
@@ -800,6 +804,7 @@ export async function updateMemory(
         memory_type = $6,
         expires_at = $7,
         content_hash = $8,
+        origin = $9,
         updated_at = now()
       WHERE id = $1
       RETURNING *
@@ -813,6 +818,7 @@ export async function updateMemory(
         memoryType,
         expiresAt,
         hash,
+        origin,
       ],
     );
     if (!res.rows[0]) {

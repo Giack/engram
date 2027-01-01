@@ -183,11 +183,21 @@ export async function seedBenchmark(
           tags: m.tags,
           source_agent: "benchmark",
           memory_type: m.memory_type,
+          origin: m.origin ?? "agent",
         },
         deps,
       );
       corpusToId.set(m.corpus_id, result.memory.id);
     } else {
+      let supersedesId: string | undefined;
+      if (m.supersedes_corpus_id) {
+        supersedesId = corpusToId.get(m.supersedes_corpus_id);
+        if (!supersedesId) {
+          throw new Error(
+            `supersedes_corpus_id ${m.supersedes_corpus_id} not seeded before ${m.corpus_id}`,
+          );
+        }
+      }
       const result = await memoryOps.saveLesson(
         appPool,
         authFull,
@@ -200,6 +210,8 @@ export async function seedBenchmark(
           memory_type: m.memory_type,
           scope: m.scope === "user" ? "user" : "workspace",
           dedupe: "off",
+          origin: m.origin ?? "agent",
+          ...(supersedesId ? { supersedes_id: supersedesId } : {}),
         },
         deps,
       );

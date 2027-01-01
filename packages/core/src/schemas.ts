@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { MemoryScopeSchema, MemoryTypeSchema, UuidSchema } from "./types.js";
+import {
+  MemoryOriginSchema,
+  MemoryScopeSchema,
+  MemoryTypeSchema,
+  UuidSchema,
+} from "./types.js";
 
 /** Logical key for project context: lowercase path-like segments. */
 export const LogicalKeySchema = z
@@ -77,6 +82,11 @@ export const SearchInputSchema = z.object({
   updated_after: IsoTimestampSchema.optional(),
   updated_before: IsoTimestampSchema.optional(),
   include_expired: z.boolean().default(false),
+  /**
+   * When false (default), only current (active) versions are returned.
+   * When true, superseded rows are included, labeled, and down-weighted.
+   */
+  include_superseded: z.boolean().default(false),
   limit: z.number().int().min(1).max(25).default(10),
 });
 
@@ -106,6 +116,7 @@ export const UpsertContextInputSchema = z.object({
   content: z.string().min(1).max(8000),
   tags: TagsListSchema.default([]),
   source_agent: z.string().min(1),
+  origin: MemoryOriginSchema.optional().default("agent"),
   memory_type: MemoryTypeSchema.nullable().optional(),
   expires_at: ExpiresAtInputSchema,
   ttl_seconds: TtlSecondsSchema,
@@ -130,6 +141,7 @@ const LessonFieldsSchema = z.object({
     message: "at least one tag required",
   }),
   source_agent: z.string().min(1),
+  origin: MemoryOriginSchema.optional().default("agent"),
   pinned: z.boolean().default(false),
   memory_type: MemoryTypeSchema.nullable().optional(),
   expires_at: ExpiresAtInputSchema,

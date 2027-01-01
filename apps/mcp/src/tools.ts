@@ -106,31 +106,31 @@ export const TOOL_DEFINITIONS: ToolDef[] = [
   {
     name: "memory_get_brief",
     description:
-      "Token-budgeted project brief. Pass project_slug or repo_url; optional task_hint. Defaults detail=compact (full bodies only for status/current + handoff/latest) and format=markdown. When omitted_lessons_count > 0, call memory_search.",
+      "Token-budgeted project brief. Pass project_slug or repo_url; optional task_hint. Defaults detail=compact (full bodies only for status/current + handoff/latest) and format=markdown. Index/body lines include provenance, supersedes markers, and untrusted fences for origin=external_unverified. When omitted_lessons_count > 0, call memory_search.",
     inputSchema: zodToJsonSchema(GetBriefInputSchema),
   },
   {
     name: "memory_search",
     description:
-      "Hybrid search (FTS + optional halfvec RRF with recency decay) across project/workspace/user scopes. Required query; optional project_slug, scopes, tags, memory_type, updated_after/updated_before, include_expired, limit.",
+      "Hybrid search (FTS + optional halfvec RRF with recency decay) across project/workspace/user scopes. Required query; optional project_slug, scopes, tags, memory_type, updated_after/updated_before, include_expired, include_superseded (default false; down-weights old versions), limit. Results include provenance, supersedes markers, origin, and untrusted fences when applicable.",
     inputSchema: zodToJsonSchema(SearchInputSchema),
   },
   {
     name: "memory_get",
     description:
-      "Fetch full memory bodies by UUID (1–20). Use to expand indexed ids from memory_get_brief. Missing/forbidden ids omitted. Optional format=markdown|json.",
+      "Fetch full memory bodies by UUID (1–20). Use to expand indexed ids from memory_get_brief. Missing/forbidden ids omitted. Optional format=markdown|json. Includes provenance, supersedes markers, origin, and untrusted fences when applicable.",
     inputSchema: zodToJsonSchema(GetMemoriesInputSchema),
   },
   {
     name: "memory_upsert_context",
     description:
-      "Idempotent project context upsert by key (handoff/latest for session handoffs). Optional memory_type, expires_at or ttl_seconds, expected_version (optimistic concurrency; 409 conflict on mismatch). Identical content is a no-op; secret guardrail enforced.",
+      "Idempotent project context upsert by key (handoff/latest for session handoffs). Optional origin (agent|user_stated|external_unverified), memory_type, expires_at or ttl_seconds, expected_version (optimistic concurrency; 409 conflict on mismatch). Identical content is a no-op; secret guardrail enforced.",
     inputSchema: zodToJsonSchema(UpsertContextInputSchema),
   },
   {
     name: "memory_save_lesson",
     description:
-      "Save a lesson (tags min 1). scope=workspace (default) or user (RLS-enforced). Optional pinned, memory_type, expires_at/ttl_seconds, dedupe (warn|auto|off), supersedes_id. Returns similar_memories on near-duplicates.",
+      "Save a lesson (tags min 1). scope=workspace (default) or user (RLS-enforced). Optional origin (agent|user_stated|external_unverified), pinned, memory_type, expires_at/ttl_seconds, dedupe (warn|auto|off), supersedes_id. Returns similar_memories on near-duplicates.",
     inputSchema: zodToJsonSchema(SaveLessonInputSchema),
   },
   {

@@ -8,6 +8,7 @@ import {
 import {
   EmbeddingsModeSchema,
   MemberRoleSchema,
+  MemoryOriginSchema,
   MemoryScopeSchema,
   MemoryTypeSchema,
   SecretScanModeSchema,
@@ -54,6 +55,7 @@ export const UpdateMemoryInputSchema = z
     tags: TagsListSchema.optional(),
     pinned: z.boolean().optional(),
     memory_type: MemoryTypeSchema.nullable().optional(),
+    origin: MemoryOriginSchema.optional(),
     expires_at: ExpiresAtInputSchema,
   })
   .strict()
@@ -64,6 +66,7 @@ export const UpdateMemoryInputSchema = z
       v.tags !== undefined ||
       v.pinned !== undefined ||
       v.memory_type !== undefined ||
+      v.origin !== undefined ||
       v.expires_at !== undefined,
     { message: "at least one field to update is required" },
   );

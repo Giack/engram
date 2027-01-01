@@ -27,6 +27,7 @@ function mem(
     status: "active",
     superseded_by: null,
     source_agent: "test",
+    origin: "agent",
     content_hash: "h",
     pinned: partial.pinned ?? false,
     memory_type: partial.memory_type ?? null,
@@ -289,6 +290,7 @@ describe("relevance gate + ranking", () => {
 
 describe("applyBriefDetail + formatBriefMarkdown", () => {
   function sampleBrief(): BriefResult {
+    const updatedAt = new Date("2026-12-30T00:00:00.000Z");
     const items: BriefItem[] = [
       {
         id: "11111111-1111-1111-1111-111111111111",
@@ -297,6 +299,9 @@ describe("applyBriefDetail + formatBriefMarkdown", () => {
         content: "Full status body with plenty of detail about the project.",
         tags: ["core"],
         logical_key: "status/current",
+        source_agent: "test",
+        origin: "agent",
+        updated_at: updatedAt,
         tokens: 20,
         trimmed: false,
       },
@@ -307,6 +312,9 @@ describe("applyBriefDetail + formatBriefMarkdown", () => {
         content: "Session handoff notes for the next agent.",
         tags: ["engram"],
         logical_key: "handoff/latest",
+        source_agent: "test",
+        origin: "agent",
+        updated_at: updatedAt,
         tokens: 15,
         trimmed: false,
       },
@@ -318,6 +326,9 @@ describe("applyBriefDetail + formatBriefMarkdown", () => {
           "Long decisions log that should be indexed in compact mode. ".repeat(8),
         tags: ["decisions"],
         logical_key: "decisions/log",
+        source_agent: "test",
+        origin: "agent",
+        updated_at: updatedAt,
         tokens: 120,
         trimmed: false,
       },
@@ -331,6 +342,9 @@ describe("applyBriefDetail + formatBriefMarkdown", () => {
           ),
         tags: ["embeddings", "invariants"],
         logical_key: null,
+        source_agent: "test",
+        origin: "agent",
+        updated_at: updatedAt,
         tokens: 90,
         trimmed: false,
       },
@@ -344,6 +358,9 @@ describe("applyBriefDetail + formatBriefMarkdown", () => {
           ),
         tags: ["style"],
         logical_key: null,
+        source_agent: "test",
+        origin: "agent",
+        updated_at: updatedAt,
         tokens: 70,
         trimmed: false,
       },
@@ -371,7 +388,7 @@ describe("applyBriefDetail + formatBriefMarkdown", () => {
 
     expect(byKey["decisions/log"]?.indexed).toBe(true);
     expect(byKey["decisions/log"]?.content).toMatch(
-      /^- \[33333333-3333-3333-3333-333333333333\] decisions\/log: Decisions/,
+      /^- \[33333333-3333-3333-3333-333333333333\] decisions\/log: Decisions · t\/1230/,
     );
     expect(byKey.workspace?.indexed).toBe(true);
     expect(byKey.workspace?.content).toContain("Workspace lesson");
@@ -397,9 +414,9 @@ describe("applyBriefDetail + formatBriefMarkdown", () => {
 
     expect(markdown.startsWith("# demo — Demo")).toBe(true);
     expect(markdown).toContain("tokens=");
-    expect(markdown).toContain("### [status/current] Status");
+    expect(markdown).toContain("### [status/current] Status · t/1230");
     expect(markdown).toContain("Full status body");
-    expect(markdown).toContain("### [handoff/latest] Handoff");
+    expect(markdown).toContain("### [handoff/latest] Handoff · t/1230");
     expect(markdown).toContain(
       "- [33333333-3333-3333-3333-333333333333] decisions/log:",
     );

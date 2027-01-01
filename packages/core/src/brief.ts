@@ -1,5 +1,10 @@
 import { estimateTokens } from "./hash.js";
-import type { Memory, MemoryScope } from "./types.js";
+import {
+  formatResultMeta,
+  renderMemoryBody,
+  type SupersedesRef,
+} from "./trust.js";
+import type { Memory, MemoryOrigin, MemoryScope } from "./types.js";
 
 export interface BriefItem {
   id: string;
@@ -8,6 +13,11 @@ export interface BriefItem {
   content: string;
   tags: string[];
   logical_key: string | null;
+  source_agent: string;
+  origin: MemoryOrigin;
+  updated_at: Date;
+  /** Present when this active item replaced an older version. */
+  supersedes?: SupersedesRef | null;
   tokens: number;
   trimmed: boolean;
   /** True when detail=compact replaced the body with a 1-line index entry. */
@@ -173,15 +183,29 @@ export function rankCandidates(
   return out;
 }
 
-function toItem(m: Memory, content: string, trimmed: boolean): BriefItem {
+function toItem(
+  m: Memory,
+  content: string,
+  trimmed: boolean,
+  supersedes?: SupersedesRef | null,
+): BriefItem {
+  const body = renderMemoryBody({
+    id: m.id,
+    content,
+    origin: m.origin,
+  });
   return {
     id: m.id,
     scope: m.scope,
     title: m.title,
-    content,
+    content: body,
     tags: m.tags,
     logical_key: m.logical_key,
-    tokens: estimateTokens(`${m.title}\n${content}`),
+    source_agent: m.source_agent,
+    origin: m.origin,
+    updated_at: m.updated_at,
+    supersedes: supersedes ?? null,
+    tokens: estimateTokens(`${m.title}\n${body}`),
     trimmed,
   };
 }
@@ -190,6 +214,7 @@ function packIntoBudget(
   candidates: Candidate[],
   tokenBudget: number,
   maxItems: number,
+  supersedesById?: Map<string, SupersedesRef>,
 ): { items: BriefItem[]; used: number; dropped: number } {
   const items: BriefItem[] = [];
   let used = 0;
@@ -205,10 +230,16 @@ function packIntoBudget(
       continue;
     }
 
-    const full = `${c.memory.title}\n${c.memory.content}`;
+    const supersedes = supersedesById?.get(c.memory.id) ?? null;
+    const rendered = renderMemoryBody({
+      id: c.memory.id,
+      content: c.memory.content,
+      origin: c.memory.origin,
+    });
+    const full = `${c.memory.title}\n${rendered}`;
     const tok = estimateTokens(full);
     if (used + tok <= tokenBudget) {
-      items.push(toItem(c.memory, c.memory.content, false));
+      items.push(toItem(c.memory, c.memory.content, false, supersedes));
       used += tok;
       continue;
     }
@@ -230,7 +261,7 @@ function packIntoBudget(
       c.memory.content.length > contentBudgetChars
         ? `${c.memory.content.slice(0, contentBudgetChars).trimEnd()}…`
         : c.memory.content;
-    const item = toItem(c.memory, trimmedContent, true);
+    const item = toItem(c.memory, trimmedContent, true, supersedes);
     if (used + item.tokens <= tokenBudget) {
       items.push(item);
       used += item.tokens;
@@ -261,6 +292,7 @@ export function packBriefWithQuotas(
   userCandidates: Candidate[],
   maxTokens: number,
   omittedLessonsCount: number,
+  supersedesById?: Map<string, SupersedesRef>,
 ): BriefResult {
   const wsBudget = Math.floor(maxTokens * BRIEF_QUOTAS.workspaceTokenRatio);
   const userBudget = Math.floor(maxTokens * BRIEF_QUOTAS.userTokenRatio);
@@ -269,11 +301,13 @@ export function packBriefWithQuotas(
     workspaceCandidates,
     wsBudget,
     BRIEF_QUOTAS.workspaceMaxItems,
+    supersedesById,
   );
   const userPacked = packIntoBudget(
     userCandidates,
     userBudget,
     BRIEF_QUOTAS.userMaxItems,
+    supersedesById,
   );
 
   // Unused lesson budget flows to project rather than being wasted.
@@ -285,6 +319,7 @@ export function packBriefWithQuotas(
     projectCandidates,
     projectBudget,
     Number.POSITIVE_INFINITY,
+    supersedesById,
   );
 
   const items = [
@@ -342,8 +377,15 @@ export function isBriefFullBodyItem(item: BriefItem): boolean {
 /** One-line index entry for progressive disclosure. */
 export function briefIndexLine(item: BriefItem): string {
   const key = item.logical_key ?? item.scope;
-  const tags = item.tags.length > 0 ? ` (${item.tags.join(", ")})` : "";
-  return `- [${item.id}] ${key}: ${item.title}${tags}`;
+  // Tags stay in JSON / full detail; compact provenance keeps brief Δ under 10%.
+  const meta = formatResultMeta({
+    sourceAgent: item.source_agent,
+    updatedAt: item.updated_at,
+    origin: item.origin,
+    supersedes: item.supersedes,
+    compact: true,
+  });
+  return `- [${item.id}] ${key}: ${item.title} · ${meta}`;
 }
 
 /**
@@ -393,7 +435,16 @@ export function formatBriefMarkdown(brief: BriefResult): string {
       continue;
     }
     const key = item.logical_key ?? item.scope;
-    lines.push(`### [${key}] ${item.title}`);
+    // Keep brief markdown compact; full readable provenance remains on
+    // memory_get Markdown and JSON structured fields.
+    const meta = formatResultMeta({
+      sourceAgent: item.source_agent,
+      updatedAt: item.updated_at,
+      origin: item.origin,
+      supersedes: item.supersedes,
+      compact: true,
+    });
+    lines.push(`### [${key}] ${item.title} · ${meta}`);
     lines.push("");
     lines.push(item.content);
     lines.push("");

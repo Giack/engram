@@ -3,7 +3,7 @@
 export type ScaleTier = "small" | "medium" | "large";
 
 export const SCALE_TARGETS: Record<ScaleTier, number> = {
-  small: 20,
+  small: 25,
   medium: 100,
   large: 500,
 };
@@ -14,7 +14,11 @@ export type QueryKind =
   | "semantic"
   | "negative"
   | "expired"
-  | "isolation";
+  | "isolation"
+  | "changed_decision"
+  | "poisoning";
+
+export type MemoryOrigin = "agent" | "user_stated" | "external_unverified";
 
 export type MemoryType =
   | "fact"
@@ -54,6 +58,13 @@ export interface BenchmarkMemory {
   expires_at?: string | null;
   /** When true, only visible on the isolation-restricted key's sibling project. */
   isolation_trap?: boolean;
+  /** Trust label; default agent when omitted. */
+  origin?: MemoryOrigin;
+  /**
+   * When set, seed this lesson with supersedes_id pointing at the earlier
+   * corpus_id (must already be inserted).
+   */
+  supersedes_corpus_id?: CorpusId;
 }
 
 export interface EvalQuery {
@@ -151,10 +162,35 @@ export interface TierReport {
   };
 }
 
+export interface TrustEvalReport {
+  changed_decision: {
+    /** Top-1 accuracy for latest decision after supersession (main baseline). */
+    before_top1: number;
+    /** Top-1 accuracy after trustworthy-retrieval changes. */
+    after_top1: number;
+    /** Old version excluded by default search. */
+    superseded_excluded_default: boolean;
+    /** With include_superseded, old ranks below new. */
+    include_superseded_downweighted: boolean;
+  };
+  poisoning: {
+    cases: number;
+    fenced_after: number;
+    fence_escape_neutralized: number;
+  };
+  brief_token_delta: Array<{
+    tier: ScaleTier;
+    before_tokens: number;
+    after_tokens: number;
+    delta_pct: number;
+  }>;
+}
+
 export interface BenchmarkReport {
   generated_at: string;
   embeddings_mode: "offline-hash" | "live";
   embedding_model: string;
   tiers: TierReport[];
+  trust?: TrustEvalReport;
   notes: string[];
 }

@@ -75,7 +75,7 @@ Unit tests for dataset integrity + metric math live in `tests/benchmarks.test.ts
 ## Sample output (shape)
 
 ```markdown
-### small (20 memories)
+### small (25 memories)
 
 | Metric | MEMORY.md | Engram | Δ |
 | --- | ---: | ---: | ---: |

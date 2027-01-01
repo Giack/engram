@@ -28,6 +28,14 @@ export type MemoryScope = z.infer<typeof MemoryScopeSchema>;
 export const MemoryStatusSchema = z.enum(["active", "superseded", "archived"]);
 export type MemoryStatus = z.infer<typeof MemoryStatusSchema>;
 
+/** Trust label for how a memory was sourced. */
+export const MemoryOriginSchema = z.enum([
+  "agent",
+  "user_stated",
+  "external_unverified",
+]);
+export type MemoryOrigin = z.infer<typeof MemoryOriginSchema>;
+
 export const PermissionSchema = z.enum(["read", "write"]);
 export type Permission = z.infer<typeof PermissionSchema>;
 
@@ -96,6 +104,8 @@ export interface Memory {
   status: MemoryStatus;
   superseded_by: string | null;
   source_agent: string;
+  /** How the content was sourced; default `agent`. */
+  origin: MemoryOrigin;
   content_hash: string;
   pinned: boolean;
   memory_type: MemoryType | null;

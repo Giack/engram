@@ -7,6 +7,7 @@ export * from "./tenant.js";
 export * from "./metering.js";
 export * from "./schemas.js";
 export * from "./brief.js";
+export * from "./trust.js";
 export * from "./embeddings.js";
 export * from "./ops.js";
 export * from "./dashboard-schemas.js";

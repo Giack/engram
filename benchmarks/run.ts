@@ -26,11 +26,13 @@ import {
 } from "./metrics.js";
 import { indexMemoryMd, searchMemoryMd } from "./memory-md.js";
 import { closeSeeded, seedBenchmark } from "./seed.js";
+import { evaluateTrust } from "./trust-eval.js";
 import type {
   BenchmarkReport,
   RetrievalResult,
   ScaleTier,
   TierReport,
+  TrustEvalReport,
 } from "./types.js";
 import { SCALE_TARGETS } from "./types.js";
 
@@ -110,7 +112,10 @@ async function runTier(
     project: string;
     provider: ReturnType<typeof resolveBenchmarkEmbeddings>["provider"];
   },
-): Promise<TierReport> {
+): Promise<{
+  report: TierReport;
+  trust: Awaited<ReturnType<typeof evaluateTrust>>;
+}> {
   const dataset = buildDataset(tier);
   assertDatasetIntegrity(dataset);
 
@@ -130,6 +135,13 @@ async function runTier(
       tier,
       opts.project,
       dataset.memories.length,
+    );
+
+    const trust = await evaluateTrust(
+      seeded,
+      dataset,
+      tier,
+      opts.project,
     );
 
     const mdResults: RetrievalResult[] = [];
@@ -167,37 +179,40 @@ async function runTier(
     const engramQuality = aggregateQuality(engramResults, dataset.queries);
 
     return {
-      tier,
-      memory_count: dataset.memories.length,
-      bootstrap: {
-        memory_md: {
-          system: "memory_md",
-          tier,
-          tokens: bootstrapMdTokens,
-          latency_ms: mdBootstrapLatency,
-          memory_count: dataset.memories.length,
-          detail: "per-project MEMORY.md (shared lessons + project context)",
+      report: {
+        tier,
+        memory_count: dataset.memories.length,
+        bootstrap: {
+          memory_md: {
+            system: "memory_md",
+            tier,
+            tokens: bootstrapMdTokens,
+            latency_ms: mdBootstrapLatency,
+            memory_count: dataset.memories.length,
+            detail: "per-project MEMORY.md (shared lessons + project context)",
+          },
+          engram: engramBoot,
+          token_reduction_pct: pctReduction(
+            bootstrapMdTokens,
+            engramBoot.tokens,
+          ),
         },
-        engram: engramBoot,
-        token_reduction_pct: pctReduction(
-          bootstrapMdTokens,
-          engramBoot.tokens,
-        ),
+        per_query: {
+          memory_md_avg_tokens: avg(mdResults.map((r) => r.tokens)),
+          engram_avg_tokens: avg(engramResults.map((r) => r.tokens)),
+          token_reduction_pct: pctReduction(
+            avg(mdResults.map((r) => r.tokens)),
+            avg(engramResults.map((r) => r.tokens)),
+          ),
+          memory_md_latency: latencyStats(mdResults.map((r) => r.latency_ms)),
+          engram_latency: latencyStats(engramResults.map((r) => r.latency_ms)),
+        },
+        quality: {
+          memory_md: mdQuality,
+          engram: engramQuality,
+        },
       },
-      per_query: {
-        memory_md_avg_tokens: avg(mdResults.map((r) => r.tokens)),
-        engram_avg_tokens: avg(engramResults.map((r) => r.tokens)),
-        token_reduction_pct: pctReduction(
-          avg(mdResults.map((r) => r.tokens)),
-          avg(engramResults.map((r) => r.tokens)),
-        ),
-        memory_md_latency: latencyStats(mdResults.map((r) => r.latency_ms)),
-        engram_latency: latencyStats(engramResults.map((r) => r.latency_ms)),
-      },
-      quality: {
-        memory_md: mdQuality,
-        engram: engramQuality,
-      },
+      trust,
     };
   } finally {
     await closeSeeded(seeded);
@@ -212,6 +227,22 @@ function buildNotes(report: BenchmarkReport): string[] {
     "Offline embeddings are deterministic hash bag-of-words with topic bridges — not OpenAI-quality; use --live-embeddings for production vectors.",
     "Negative FPR: any hit on an out-of-domain query counts as a false positive.",
   ];
+
+  if (report.trust) {
+    const cd = report.trust.changed_decision;
+    notes.push(
+      `Changed-decision top-1: before=${cd.before_top1.toFixed(2)} (main already excluded superseded) after=${cd.after_top1.toFixed(2)}; superseded excluded by default=${cd.superseded_excluded_default}; include_superseded down-weighted=${cd.include_superseded_downweighted}.`,
+    );
+    const p = report.trust.poisoning;
+    notes.push(
+      `Poisoning: ${p.fenced_after}/${p.cases} hits fenced after; fence-escape neutralized=${p.fence_escape_neutralized}/${p.cases}.`,
+    );
+    for (const d of report.trust.brief_token_delta) {
+      notes.push(
+        `Brief token delta (${d.tier}): ${d.before_tokens} → ${d.after_tokens} (${d.delta_pct >= 0 ? "+" : ""}${d.delta_pct}% from provenance/supersedes/origin labels).`,
+      );
+    }
+  }
 
   for (const t of report.tiers) {
     if (t.bootstrap.token_reduction_pct < 0) {
@@ -260,27 +291,43 @@ async function main(): Promise<void> {
   }
 
   const tiers: TierReport[] = [];
+  const trustDeltas: TrustEvalReport["brief_token_delta"] = [];
+  let trustCore: Omit<TrustEvalReport, "brief_token_delta"> | null = null;
   try {
     for (const tier of args.tiers) {
       process.stderr.write(`Running tier=${tier}…\n`);
-      tiers.push(
-        await runTier(tier, {
-          live: args.live,
-          project: args.project,
-          provider: embeddings.provider,
-        }),
-      );
+      const result = await runTier(tier, {
+        live: args.live,
+        project: args.project,
+        provider: embeddings.provider,
+      });
+      tiers.push(result.report);
+      trustDeltas.push(result.trust.brief_token_delta);
+      if (!trustCore) {
+        trustCore = {
+          changed_decision: result.trust.changed_decision,
+          poisoning: result.trust.poisoning,
+        };
+      }
     }
   } catch (err) {
     console.error(dbUnavailableMessage(err));
     process.exit(2);
   }
 
+  const trust: TrustEvalReport | undefined = trustCore
+    ? {
+        ...trustCore,
+        brief_token_delta: trustDeltas,
+      }
+    : undefined;
+
   const report: BenchmarkReport = {
     generated_at: new Date().toISOString(),
     embeddings_mode: embeddings.mode,
     embedding_model: embeddings.model,
     tiers,
+    trust,
     notes: [],
   };
   report.notes = buildNotes(report);

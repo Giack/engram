@@ -115,11 +115,11 @@ curl -fsSL http://localhost:8787/skills/shared-memory/SKILL.md -o SKILL.md
 
 | Tool | Purpose |
 | --- | --- |
-| `memory_get_brief` | Token-budgeted project brief (`detail=compact`, `format=markdown` default; optional `task_hint`) |
-| `memory_get` | Layer 2 UUID fetch (1–20 ids) to expand indexed entries from a compact brief |
-| `memory_search` | Hybrid FTS + optional `halfvec(1536)` RRF search with recency decay and filters (`tags`, `memory_type`, `updated_after`/`updated_before`, `include_expired`) |
-| `memory_upsert_context` | Idempotent project context upsert by logical key (`handoff/latest` for session handoffs; optional `memory_type`, `expires_at`/`ttl_seconds`; secret guardrail enforced) |
-| `memory_save_lesson` | Save lesson with `scope=workspace` (default) or `scope=user` (RLS-enforced; optional `pinned`, `memory_type`, TTL, `dedupe`, `supersedes_id`; returns `similar_memories`) |
+| `memory_get_brief` | Token-budgeted project brief (`detail=compact`, `format=markdown` default; optional `task_hint`). Index/body lines include provenance, supersedes markers, and untrusted fences for `origin=external_unverified` |
+| `memory_get` | Layer 2 UUID fetch (1–20 ids) to expand indexed entries from a compact brief (provenance + origin + supersedes markers) |
+| `memory_search` | Hybrid FTS + optional `halfvec(1536)` RRF search with recency decay and filters (`tags`, `memory_type`, `updated_after`/`updated_before`, `include_expired`, `include_superseded`) |
+| `memory_upsert_context` | Idempotent project context upsert by logical key (`handoff/latest` for session handoffs; optional `origin`, `memory_type`, `expires_at`/`ttl_seconds`; secret guardrail enforced) |
+| `memory_save_lesson` | Save lesson with `scope=workspace` (default) or `scope=user` (RLS-enforced; optional `origin`, `pinned`, `memory_type`, TTL, `dedupe`, `supersedes_id`; returns `similar_memories`) |
 | `memory_archive` | Archive or supersede a memory |
 | `project_list` | List workspace projects (hides archived unless `include_archived=true`; allowlist-aware) |
 | `project_upsert` | Create or update a project by slug |
