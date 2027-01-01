@@ -308,6 +308,11 @@ export async function runCli(argv: string[]): Promise<number> {
       const event = positionals[0];
       const cwd = strFlag(flags, "cwd");
       const projectSlug = strFlag(flags, "project");
+      if (url && !apiKey) {
+        process.stderr.write(
+          "[engram] --url set without ENGRAM_API_KEY; falling back to local PGLite\n",
+        );
+      }
       if (event === "session-start") {
         const maxTokensRaw = strFlag(flags, "max-tokens");
         const maxTokens = maxTokensRaw ? Number(maxTokensRaw) : undefined;

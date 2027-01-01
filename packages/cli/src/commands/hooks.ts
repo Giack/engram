@@ -508,21 +508,14 @@ export async function runHookSessionStart(
       });
       if (!slug) return { injected: false, projectSlug: null, output: "" };
 
-      const brief = await client.callTool<Record<string, unknown>>(
-        "memory_get_brief",
-        {
-          project_slug: slug,
-          detail: "compact",
-          format: "json",
-          max_tokens: maxTokens,
-          ...(activePaths.length > 0 ? { paths: activePaths } : {}),
-        },
-      );
-      const md =
-        typeof brief["markdown"] === "string"
-          ? brief["markdown"]
-          : formatBriefMarkdown(brief as unknown as Parameters<typeof formatBriefMarkdown>[0]);
-      return { injected: true, projectSlug: slug, output: md };
+      const md = await client.callToolText("memory_get_brief", {
+        project_slug: slug,
+        detail: "compact",
+        format: "markdown",
+        max_tokens: maxTokens,
+        ...(activePaths.length > 0 ? { paths: activePaths } : {}),
+      });
+      return { injected: Boolean(md.trim()), projectSlug: slug, output: md };
     }
 
     const useExternal = Boolean(opts.pool && opts.auth);

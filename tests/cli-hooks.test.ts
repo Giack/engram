@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  formatBriefMarkdown,
   getWorkspaceTrustStats,
   memoryOps,
 } from "@engram/core";
@@ -262,5 +263,90 @@ describe("runtime hooks & workspace trust stats on PGLite", () => {
     } finally {
       await local.close();
     }
+  });
+
+  it("runHookSessionStart requests remote markdown brief directly", async () => {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const expectedMd =
+      "# demo-repo — Demo\ntokens=42/1200 omitted=0 dropped=0\n\n### [status/current] Ready · a/0101\n\nAll green.\n";
+
+    const fakeFetch: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        id: number;
+        params: { name: string; arguments: Record<string, unknown> };
+      };
+      calls.push({ name: body.params.name, args: body.params.arguments });
+
+      if (body.params.name === "project_list") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              structuredContent: {
+                projects: [{ slug: "demo-repo", repo_url: null }],
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            content: [{ type: "text", text: expectedMd }],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const res = await runHookSessionStart({
+      projectSlug: "demo-repo",
+      url: "https://engram.example.com/mcp",
+      apiKey: "sk_test_fake_key",
+      fetchImpl: fakeFetch,
+    });
+
+    expect(res.injected).toBe(true);
+    expect(res.projectSlug).toBe("demo-repo");
+    expect(res.output).toBe(expectedMd);
+    expect(calls[1]?.name).toBe("memory_get_brief");
+    expect(calls[1]?.args["format"]).toBe("markdown");
+    expect(calls[1]?.args["detail"]).toBe("compact");
+  });
+
+  it("formatBriefMarkdown tolerates JSON-deserialized ISO updated_at strings", () => {
+    const md = formatBriefMarkdown({
+      project: { id: "p1", slug: "engram", name: "Engram" },
+      tokens_used: 50,
+      max_tokens: 1200,
+      omitted_lessons_count: 0,
+      dropped: 0,
+      items: [
+        {
+          id: "m1",
+          scope: "project",
+          logical_key: "status/current",
+          title: "Ready",
+          content: "Shipped v0.5.2.",
+          tags: ["release"],
+          source_agent: "antigravity",
+          origin: "agent",
+          updated_at: "2027-01-01T21:47:25.714Z" as unknown as Date,
+          indexed: false,
+          supersedes: {
+            id: "00000000-0000-0000-0000-000000000001",
+            title: "Prev",
+            updated_at: "2026-12-31T10:00:00.000Z",
+          },
+        },
+      ],
+    });
+    expect(md).toContain("### [status/current] Ready · a/0101 · ↑00000000");
+    expect(md).toContain("Shipped v0.5.2.");
   });
 });

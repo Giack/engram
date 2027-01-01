@@ -28,7 +28,7 @@ import {
 } from "./skills.js";
 import { SERVER_INSTRUCTIONS, TOOL_DEFINITIONS } from "./tools.js";
 
-export const ENGRAM_VERSION = "0.5.1";
+export const ENGRAM_VERSION = "0.5.2";
 
 const SUPPORTED_PROTOCOL_VERSIONS = [
   "2025-11-25",
