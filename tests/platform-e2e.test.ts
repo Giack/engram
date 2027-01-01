@@ -18,9 +18,10 @@
  *   7. Importer CLI (`pnpm import-memories`) idempotency over live MCP HTTP
  */
 import { createHash, randomBytes } from "node:crypto";
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ADMIN_URL, APP_URL, resetAndMigrate } from "./helpers/db.js";
@@ -810,6 +811,58 @@ describe.skipIf(!HAS_BUILDS)(
       );
       expect(deniedOauthUserWrite.isError).toBe(true);
       expect(deniedOauthUserWrite.content[0]?.text).toContain("rls_violation");
+
+      // Bundled CLI remote hook works using ONLY stored OAuth JWT (no ENGRAM_API_KEY)
+      const cliBin = join(ROOT, "packages/cli/dist/bin.js");
+      if (existsSync(cliBin)) {
+        const tmpCredDir = mkdtempSync(join(tmpdir(), "engram-e2e-oauth-cli-"));
+        const credsFile = join(tmpCredDir, "credentials.json");
+        try {
+          writeFileSync(
+            credsFile,
+            JSON.stringify({
+              default_url: `${mcpUrl}/mcp`,
+              endpoints: {
+                [`${mcpUrl}/mcp`]: {
+                  mcp_url: `${mcpUrl}/mcp`,
+                  issuer: webUrl,
+                  token_endpoint: `${webUrl}/api/auth/oauth2/token`,
+                  client_id: client.client_id,
+                  access_token: tokens.access_token,
+                  expires_at: Date.now() + 3600_000,
+                  updated_at: new Date().toISOString(),
+                },
+              },
+            }),
+            { encoding: "utf8", mode: 0o600 },
+          );
+          const envWithoutKey = { ...process.env };
+          delete envWithoutKey["ENGRAM_API_KEY"];
+          const cliRes = spawnSync(
+            process.execPath,
+            [
+              cliBin,
+              "hook",
+              "session-start",
+              "--project",
+              aliceProjectSlug,
+              "--url",
+              `${mcpUrl}/mcp`,
+            ],
+            {
+              env: {
+                ...envWithoutKey,
+                ENGRAM_CREDENTIALS_PATH: credsFile,
+              },
+              encoding: "utf8",
+            },
+          );
+          expect(cliRes.status, cliRes.stderr).toBe(0);
+          expect(cliRes.stdout).toContain(`# ${aliceProjectSlug}`);
+        } finally {
+          rmSync(tmpCredDir, { recursive: true, force: true });
+        }
+      }
     });
 
     it("6. Team workspaces E2E: create, invite, accept, sharing, RBAC, overlay, switch, leave", async () => {

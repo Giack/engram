@@ -21,10 +21,48 @@ import { openLocalStorage } from "../storage/local.js";
 import { createRemoteMcpClient } from "../storage/mcp-client.js";
 import { runCheckDrift } from "./check-drift.js";
 
-export type HookTarget = "claude" | "cursor" | "git" | "all";
+export type SingleHookTarget =
+  | "claude"
+  | "cursor"
+  | "codex"
+  | "gemini"
+  | "copilot"
+  | "windsurf"
+  | "git";
+export type HookTarget = SingleHookTarget | "all";
+
+export const ALL_HOOK_TARGETS: readonly SingleHookTarget[] = [
+  "claude",
+  "cursor",
+  "codex",
+  "gemini",
+  "copilot",
+  "windsurf",
+  "git",
+];
+
+export function parseHookTargets(raw?: string): SingleHookTarget[] {
+  if (!raw || raw === "all") return [...ALL_HOOK_TARGETS];
+  const parts = raw
+    .split(",")
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
+  if (parts.length === 0 || parts.includes("all")) return [...ALL_HOOK_TARGETS];
+  const out: SingleHookTarget[] = [];
+  for (const part of parts) {
+    if (!(ALL_HOOK_TARGETS as readonly string[]).includes(part)) {
+      throw new Error(
+        `Invalid --target: ${part}. Expected all or comma-separated list of: ${ALL_HOOK_TARGETS.join(", ")}.`,
+      );
+    }
+    const target = part as SingleHookTarget;
+    if (!out.includes(target)) out.push(target);
+  }
+  return out;
+}
 
 export interface InstallHooksOptions {
-  target?: HookTarget;
+  target?: HookTarget | SingleHookTarget[];
   cwd?: string;
   projectSlug?: string;
   dataDir?: string;
@@ -33,7 +71,7 @@ export interface InstallHooksOptions {
 }
 
 export interface HookFileChange {
-  target: Exclude<HookTarget, "all">;
+  target: SingleHookTarget;
   path: string;
   action: "created" | "updated" | "removed" | "unchanged" | "skipped" | "would_write" | "would_remove";
   note?: string;
@@ -45,6 +83,8 @@ export interface HooksMutationResult {
 }
 
 export const CURSOR_HOOK_MARKER = "<!-- engram-managed-hook -->";
+export const MD_HOOK_START = "<!-- >>> engram-managed-hook >>> -->";
+export const MD_HOOK_END = "<!-- <<< engram-managed-hook <<< -->";
 export const GIT_HOOK_START = "# >>> engram-post-commit >>>";
 export const GIT_HOOK_END = "# <<< engram-post-commit <<<";
 
@@ -233,10 +273,19 @@ function uninstallClaudeHook(
   return { target: "claude", path: filePath, action: "removed" };
 }
 
+function buildWorkflowBody(projectSlug?: string): string[] {
+  const projectHint = projectSlug ? ` for project \`${projectSlug}\`` : "";
+  return [
+    `# Engram Shared Memory${projectHint}`,
+    "",
+    "- At task start, call `memory_get_brief` (passing active file `paths` and `task_hint` when known). Expand indexed ids with `memory_get`.",
+    "- Save durable architecture decisions and incidents with `memory_upsert_context` or `memory_save_lesson`, attaching `code_refs` (`[{ path, symbol? }]`) so PR drift checks catch stale guidance.",
+    "- Before ending a long session or switching tools, update `handoff/latest` via `memory_upsert_context`.",
+    "- Never store credentials or secrets in memory.",
+  ];
+}
+
 function buildCursorRuleContent(projectSlug?: string): string {
-  const projectHint = projectSlug
-    ? ` for project \`${projectSlug}\``
-    : "";
   return [
     "---",
     `description: "Engram shared memory workflow${projectSlug ? ` (${projectSlug})` : ""}"`,
@@ -244,60 +293,175 @@ function buildCursorRuleContent(projectSlug?: string): string {
     "---",
     CURSOR_HOOK_MARKER,
     "",
-    `# Engram Shared Memory${projectHint}`,
-    "",
-    "- At task start, call `memory_get_brief` (passing active file `paths` and `task_hint` when known). Expand indexed ids with `memory_get`.",
-    "- Save durable architecture decisions and incidents with `memory_upsert_context` or `memory_save_lesson`, attaching `code_refs` (`[{ path, symbol? }]`) so PR drift checks catch stale guidance.",
-    "- Before ending a long session or switching tools, update `handoff/latest` via `memory_upsert_context`.",
-    "- Never store credentials or secrets in memory.",
+    ...buildWorkflowBody(projectSlug),
     "",
   ].join("\n");
 }
 
-function installCursorHook(
-  cwd: string,
+function buildWindsurfRuleContent(projectSlug?: string): string {
+  return [
+    "---",
+    "trigger: always_on",
+    `description: "Engram shared memory workflow${projectSlug ? ` (${projectSlug})` : ""}"`,
+    "---",
+    CURSOR_HOOK_MARKER,
+    "",
+    ...buildWorkflowBody(projectSlug),
+    "",
+  ].join("\n");
+}
+
+function installFencedMarkdownHook(
+  target: SingleHookTarget,
+  filePath: string,
   opts: InstallHooksOptions,
 ): HookFileChange {
-  const filePath = join(cwd, ".cursor", "rules", "engram-memory.mdc");
-  const content = buildCursorRuleContent(opts.projectSlug);
+  const block = [
+    MD_HOOK_START,
+    ...buildWorkflowBody(opts.projectSlug),
+    MD_HOOK_END,
+  ].join("\n");
+
+  const existed = existsSync(filePath);
+  const existing = existed ? readFileSync(filePath, "utf8") : "";
+  const startIdx = existing.indexOf(MD_HOOK_START);
+  const endIdx = existing.indexOf(MD_HOOK_END);
+
+  let next: string;
+  if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+    const currentBlock = existing.slice(startIdx, endIdx + MD_HOOK_END.length);
+    if (currentBlock === block) {
+      return { target, path: filePath, action: "unchanged" };
+    }
+    const before = existing.slice(0, startIdx);
+    const after = existing.slice(endIdx + MD_HOOK_END.length);
+    next = `${before}${block}${after}`;
+  } else {
+    next = existing.trimEnd() ? `${existing.trimEnd()}\n\n${block}\n` : `${block}\n`;
+  }
+
+  if (opts.dryRun) {
+    return { target, path: filePath, action: "would_write" };
+  }
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, next, "utf8");
+  return { target, path: filePath, action: existed ? "updated" : "created" };
+}
+
+function uninstallFencedMarkdownHook(
+  target: SingleHookTarget,
+  filePath: string,
+  dryRun: boolean,
+): HookFileChange {
+  if (!existsSync(filePath)) {
+    return { target, path: filePath, action: "unchanged" };
+  }
+  const existing = readFileSync(filePath, "utf8");
+  const startIdx = existing.indexOf(MD_HOOK_START);
+  const endIdx = existing.indexOf(MD_HOOK_END);
+  if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) {
+    return { target, path: filePath, action: "unchanged" };
+  }
+  if (dryRun) {
+    return { target, path: filePath, action: "would_remove" };
+  }
+  const before = existing.slice(0, startIdx).trimEnd();
+  const after = existing.slice(endIdx + MD_HOOK_END.length).trimStart();
+  const combined = [before, after].filter(Boolean).join("\n\n");
+  if (!combined) {
+    unlinkSync(filePath);
+  } else {
+    writeFileSync(filePath, `${combined}\n`, "utf8");
+  }
+  return { target, path: filePath, action: "removed" };
+}
+
+function installManagedRuleFile(
+  target: SingleHookTarget,
+  filePath: string,
+  content: string,
+  opts: InstallHooksOptions,
+): HookFileChange {
   const existed = existsSync(filePath);
   if (existed && readFileSync(filePath, "utf8") === content) {
-    return { target: "cursor", path: filePath, action: "unchanged" };
+    return { target, path: filePath, action: "unchanged" };
   }
   if (opts.dryRun) {
-    return { target: "cursor", path: filePath, action: "would_write" };
+    return { target, path: filePath, action: "would_write" };
   }
   mkdirSync(dirname(filePath), { recursive: true });
   writeFileSync(filePath, content, "utf8");
-  return {
-    target: "cursor",
-    path: filePath,
-    action: existed ? "updated" : "created",
-  };
+  return { target, path: filePath, action: existed ? "updated" : "created" };
 }
 
-function uninstallCursorHook(
-  cwd: string,
+function uninstallManagedRuleFile(
+  target: SingleHookTarget,
+  filePath: string,
   dryRun: boolean,
 ): HookFileChange {
-  const filePath = join(cwd, ".cursor", "rules", "engram-memory.mdc");
   if (!existsSync(filePath)) {
-    return { target: "cursor", path: filePath, action: "unchanged" };
+    return { target, path: filePath, action: "unchanged" };
   }
   const existing = readFileSync(filePath, "utf8");
   if (!existing.includes(CURSOR_HOOK_MARKER)) {
     return {
-      target: "cursor",
+      target,
       path: filePath,
       action: "skipped",
       note: "File is not managed by Engram",
     };
   }
   if (dryRun) {
-    return { target: "cursor", path: filePath, action: "would_remove" };
+    return { target, path: filePath, action: "would_remove" };
   }
   unlinkSync(filePath);
-  return { target: "cursor", path: filePath, action: "removed" };
+  return { target, path: filePath, action: "removed" };
+}
+
+function installCursorHook(
+  cwd: string,
+  opts: InstallHooksOptions,
+): HookFileChange {
+  return installManagedRuleFile(
+    "cursor",
+    join(cwd, ".cursor", "rules", "engram-memory.mdc"),
+    buildCursorRuleContent(opts.projectSlug),
+    opts,
+  );
+}
+
+function uninstallCursorHook(
+  cwd: string,
+  dryRun: boolean,
+): HookFileChange {
+  return uninstallManagedRuleFile(
+    "cursor",
+    join(cwd, ".cursor", "rules", "engram-memory.mdc"),
+    dryRun,
+  );
+}
+
+function installWindsurfHook(
+  cwd: string,
+  opts: InstallHooksOptions,
+): HookFileChange {
+  return installManagedRuleFile(
+    "windsurf",
+    join(cwd, ".windsurf", "rules", "engram-memory.md"),
+    buildWindsurfRuleContent(opts.projectSlug),
+    opts,
+  );
+}
+
+function uninstallWindsurfHook(
+  cwd: string,
+  dryRun: boolean,
+): HookFileChange {
+  return uninstallManagedRuleFile(
+    "windsurf",
+    join(cwd, ".windsurf", "rules", "engram-memory.md"),
+    dryRun,
+  );
 }
 
 function installGitHook(
@@ -371,24 +535,58 @@ function uninstallGitHook(
   return { target: "git", path: hookPath, action: "removed" };
 }
 
+function normalizeHookTargets(
+  target?: HookTarget | SingleHookTarget[],
+): SingleHookTarget[] {
+  if (!target || target === "all") return [...ALL_HOOK_TARGETS];
+  if (Array.isArray(target)) return target;
+  return [target];
+}
+
 /**
  * Install native agent & git hooks non-destructively (idempotent).
  */
 export function installHooks(
   opts: InstallHooksOptions = {},
 ): HooksMutationResult {
-  const target: HookTarget = opts.target ?? "all";
+  const targets = normalizeHookTargets(opts.target);
   const cwd = resolve(opts.cwd ?? process.cwd());
   const changes: HookFileChange[] = [];
 
-  if (target === "claude" || target === "all") {
-    changes.push(installClaudeHook(cwd, opts));
-  }
-  if (target === "cursor" || target === "all") {
-    changes.push(installCursorHook(cwd, opts));
-  }
-  if (target === "git" || target === "all") {
-    changes.push(installGitHook(cwd, opts));
+  for (const t of targets) {
+    switch (t) {
+      case "claude":
+        changes.push(installClaudeHook(cwd, opts));
+        break;
+      case "cursor":
+        changes.push(installCursorHook(cwd, opts));
+        break;
+      case "codex":
+        changes.push(
+          installFencedMarkdownHook("codex", join(cwd, "AGENTS.md"), opts),
+        );
+        break;
+      case "gemini":
+        changes.push(
+          installFencedMarkdownHook("gemini", join(cwd, "GEMINI.md"), opts),
+        );
+        break;
+      case "copilot":
+        changes.push(
+          installFencedMarkdownHook(
+            "copilot",
+            join(cwd, ".github", "copilot-instructions.md"),
+            opts,
+          ),
+        );
+        break;
+      case "windsurf":
+        changes.push(installWindsurfHook(cwd, opts));
+        break;
+      case "git":
+        changes.push(installGitHook(cwd, opts));
+        break;
+    }
   }
 
   return { action: "install", changes };
@@ -400,19 +598,45 @@ export function installHooks(
 export function uninstallHooks(
   opts: Pick<InstallHooksOptions, "target" | "cwd" | "dryRun"> = {},
 ): HooksMutationResult {
-  const target: HookTarget = opts.target ?? "all";
+  const targets = normalizeHookTargets(opts.target);
   const cwd = resolve(opts.cwd ?? process.cwd());
   const dryRun = Boolean(opts.dryRun);
   const changes: HookFileChange[] = [];
 
-  if (target === "claude" || target === "all") {
-    changes.push(uninstallClaudeHook(cwd, dryRun));
-  }
-  if (target === "cursor" || target === "all") {
-    changes.push(uninstallCursorHook(cwd, dryRun));
-  }
-  if (target === "git" || target === "all") {
-    changes.push(uninstallGitHook(cwd, dryRun));
+  for (const t of targets) {
+    switch (t) {
+      case "claude":
+        changes.push(uninstallClaudeHook(cwd, dryRun));
+        break;
+      case "cursor":
+        changes.push(uninstallCursorHook(cwd, dryRun));
+        break;
+      case "codex":
+        changes.push(
+          uninstallFencedMarkdownHook("codex", join(cwd, "AGENTS.md"), dryRun),
+        );
+        break;
+      case "gemini":
+        changes.push(
+          uninstallFencedMarkdownHook("gemini", join(cwd, "GEMINI.md"), dryRun),
+        );
+        break;
+      case "copilot":
+        changes.push(
+          uninstallFencedMarkdownHook(
+            "copilot",
+            join(cwd, ".github", "copilot-instructions.md"),
+            dryRun,
+          ),
+        );
+        break;
+      case "windsurf":
+        changes.push(uninstallWindsurfHook(cwd, dryRun));
+        break;
+      case "git":
+        changes.push(uninstallGitHook(cwd, dryRun));
+        break;
+    }
   }
 
   return { action: "uninstall", changes };

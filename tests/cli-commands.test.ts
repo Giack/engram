@@ -322,4 +322,40 @@ describe("CLI commands", () => {
       await local.close();
     }
   });
+
+  it("runInit configures all cross-tool LLM clients (Claude, Cursor, VS Code, Gemini, Codex, Windsurf)", async () => {
+    const dir = makeTempDir("init-all");
+    const res = await runInit({
+      client: "all",
+      cwd: dir,
+      url: "https://engram.example.com",
+      dryRun: true,
+    });
+    expect(res.mode).toBe("remote");
+    const paths = res.files.map((f) => f.path);
+    expect(paths.some((p) => p.endsWith(".mcp.json"))).toBe(true);
+    expect(paths.some((p) => p.endsWith(".cursor/mcp.json"))).toBe(true);
+    expect(paths.some((p) => p.endsWith(".vscode/mcp.json"))).toBe(true);
+    expect(paths.some((p) => p.endsWith(".gemini/settings.json"))).toBe(true);
+    expect(res.codexSnippet).toContain("codex mcp add engram");
+    expect(res.windsurfSnippet).toContain("https://engram.example.com/mcp");
+
+    const real = await runInit({
+      client: "all",
+      cwd: dir,
+      url: "https://engram.example.com",
+    });
+    expect(real.files.every((f) => f.action === "created")).toBe(true);
+    const vscodeCfg = JSON.parse(
+      readFileSync(join(dir, ".vscode/mcp.json"), "utf8"),
+    ) as { servers: { engram: { url: string } } };
+    expect(vscodeCfg.servers.engram.url).toBe("https://engram.example.com/mcp");
+
+    const geminiCfg = JSON.parse(
+      readFileSync(join(dir, ".gemini/settings.json"), "utf8"),
+    ) as { mcpServers: { engram: { url: string } } };
+    expect(geminiCfg.mcpServers.engram.url).toBe(
+      "https://engram.example.com/mcp",
+    );
+  });
 });
