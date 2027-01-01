@@ -4,7 +4,7 @@ import {
   renderMemoryBody,
   type SupersedesRef,
 } from "./trust.js";
-import type { Memory, MemoryOrigin, MemoryScope } from "./types.js";
+import type { CodeRef, Memory, MemoryOrigin, MemoryScope } from "./types.js";
 
 export interface BriefItem {
   id: string;
@@ -18,6 +18,8 @@ export interface BriefItem {
   updated_at: Date;
   /** Present when this active item replaced an older version. */
   supersedes?: SupersedesRef | null;
+  code_refs?: CodeRef[];
+  stale_reason?: string | null;
   tokens: number;
   trimmed: boolean;
   /** True when detail=compact replaced the body with a 1-line index entry. */
@@ -89,16 +91,26 @@ export function isLessonRelevant(opts: {
   memory: Memory;
   relevanceTags: string[];
   taskHintMatchedIds?: Set<string> | null;
+  pathMatchedIds?: Set<string> | null;
 }): boolean {
   if (opts.memory.pinned) return true;
   if (tagOverlapCount(opts.memory.tags, opts.relevanceTags) > 0) return true;
   if (opts.taskHintMatchedIds?.has(opts.memory.id)) return true;
+  if (opts.pathMatchedIds?.has(opts.memory.id)) return true;
   return false;
 }
 
-export function rankProjectCandidates(projectMemories: Memory[]): Candidate[] {
+export function rankProjectCandidates(
+  projectMemories: Memory[],
+  opts?: { pathMatchedIds?: Set<string> | null },
+): Candidate[] {
   return projectMemories
-    .map((memory) => ({ memory, score: projectPriority(memory) }))
+    .map((memory) => ({
+      memory,
+      score:
+        projectPriority(memory) +
+        (opts?.pathMatchedIds?.has(memory.id) ? 500 : 0),
+    }))
     .sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       return b.memory.updated_at.getTime() - a.memory.updated_at.getTime();
@@ -205,6 +217,8 @@ function toItem(
     origin: m.origin,
     updated_at: m.updated_at,
     supersedes: supersedes ?? null,
+    code_refs: m.code_refs ?? [],
+    stale_reason: m.stale_reason ?? null,
     tokens: estimateTokens(`${m.title}\n${body}`),
     trimmed,
   };

@@ -3,11 +3,14 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   Archive,
   Brain,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Code2,
   Eye,
   History,
   Loader2,
@@ -100,6 +103,15 @@ interface MemoryRow {
   status: string;
   project_slug: string | null;
   has_embedding: boolean;
+  code_refs?: Array<{
+    path: string;
+    repo?: string;
+    symbol?: string;
+    git_sha?: string;
+  }>;
+  verified_at?: string | null;
+  stale_reason?: string | null;
+  stale_detected_at?: string | null;
   updated_at: string;
 }
 
@@ -279,6 +291,7 @@ export default function MemoriesPage(): React.ReactElement {
   // Archive confirm dialog
   const [archiveTarget, setArchiveTarget] = useState<MemoryRow | null>(null);
   const [archiving, setArchiving] = useState(false);
+  const [verifying, setVerifying] = useState(false);
 
   // Create Dialog state
   const [createOpen, setCreateOpen] = useState(false);
@@ -303,6 +316,27 @@ export default function MemoriesPage(): React.ReactElement {
   const [ctxType, setCtxType] = useState<string>(NO_TYPE);
   const [ctxOrigin, setCtxOrigin] = useState<MemoryOrigin>("agent");
   const [ctxTtl, setCtxTtl] = useState<string>("never");
+
+  // Hydrate initial filters from URL query params (?q=...&lifecycle=drifted)
+  // without useSearchParams() so Next.js renders cleanly without extra Suspense.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    const q = sp.get("q")?.trim();
+    if (q) {
+      setQueryInput(q);
+      setQuery(q);
+    }
+    const lc = sp.get("lifecycle");
+    if (
+      lc === "drifted" ||
+      lc === "expiring" ||
+      lc === "stale" ||
+      lc === "expired"
+    ) {
+      setLifecycleFilter(lc);
+    }
+  }, []);
 
   // Debounce search and tags
   useEffect(() => {
@@ -351,6 +385,8 @@ export default function MemoriesPage(): React.ReactElement {
         params.set("expiring_within_days", "7");
       } else if (lifecycleFilter === "stale") {
         params.set("stale_days", "60");
+      } else if (lifecycleFilter === "drifted") {
+        params.set("only_stale", "true");
       } else if (lifecycleFilter === "expired") {
         params.set("include_expired", "true");
       }
@@ -945,6 +981,7 @@ export default function MemoriesPage(): React.ReactElement {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="default">Default (active TTL)</SelectItem>
+                  <SelectItem value="drifted">Needs review (drift)</SelectItem>
                   <SelectItem value="expiring">Expiring (7d)</SelectItem>
                   <SelectItem value="stale">Stale (60d+)</SelectItem>
                   <SelectItem value="expired">Include expired</SelectItem>
@@ -1104,6 +1141,24 @@ export default function MemoriesPage(): React.ReactElement {
                             }
                           >
                             {originBadgeLabel(m.origin)}
+                          </Badge>
+                        ) : null}
+                        {m.stale_detected_at ? (
+                          <Badge
+                            variant="outline"
+                            className="mt-1 gap-1 border-amber-500/40 text-[10px] text-amber-700 dark:text-amber-400"
+                          >
+                            <AlertTriangle className="size-2.5" />
+                            drift
+                          </Badge>
+                        ) : null}
+                        {m.code_refs && m.code_refs.length > 0 ? (
+                          <Badge
+                            variant="outline"
+                            className="mt-1 gap-1 font-mono text-[10px] text-muted-foreground"
+                          >
+                            <Code2 className="size-2.5" />
+                            {m.code_refs.length} ref{m.code_refs.length > 1 ? "s" : ""}
                           </Badge>
                         ) : null}
                         {m.expires_at ? (() => {
@@ -1371,6 +1426,94 @@ export default function MemoriesPage(): React.ReactElement {
 
               {sheetMode === "view" ? (
                 <div className="flex-1 space-y-4 px-4 py-4">
+                  {selected.stale_detected_at ? (
+                    <Alert className="border-amber-500/40 bg-amber-500/5">
+                      <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400" />
+                      <AlertDescription className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                        <span className="text-xs text-foreground">
+                          {selected.stale_reason ??
+                            "Referenced code changed since this memory was last verified."}
+                        </span>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={verifying}
+                          onClick={async () => {
+                            setVerifying(true);
+                            try {
+                              const res = await fetch(
+                                `/api/memories/${selected.id}`,
+                                {
+                                  method: "PATCH",
+                                  headers: {
+                                    "content-type": "application/json",
+                                  },
+                                  body: JSON.stringify({ mark_verified: true }),
+                                },
+                              );
+                              const data = (await res.json()) as {
+                                memory?: MemoryRow;
+                                error?: { message: string };
+                              };
+                              if (!res.ok) {
+                                toast.error(
+                                  data.error?.message ??
+                                    "Failed to mark verified",
+                                );
+                                return;
+                              }
+                              if (data.memory) {
+                                setSelected((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        verified_at: data.memory!.verified_at,
+                                        stale_reason: null,
+                                        stale_detected_at: null,
+                                      }
+                                    : null,
+                                );
+                              }
+                              toast.success("Memory marked as verified");
+                              await load();
+                            } catch {
+                              toast.error("Network error while verifying");
+                            } finally {
+                              setVerifying(false);
+                            }
+                          }}
+                        >
+                          {verifying ? (
+                            <Loader2 className="size-3 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="size-3" />
+                          )}
+                          Mark verified
+                        </Button>
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
+
+                  {selected.code_refs && selected.code_refs.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                        <Code2 className="size-3.5" />
+                        Code references
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        {selected.code_refs.map((ref, idx) => (
+                          <code
+                            key={`${ref.path}-${ref.symbol ?? ""}-${idx}`}
+                            className="rounded-md border bg-muted/40 px-2.5 py-1 font-mono text-[11px]"
+                          >
+                            {ref.path}
+                            {ref.symbol ? `#${ref.symbol}` : ""}
+                          </code>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
                   {selected.logical_key ? (
                     <div className="space-y-1">
                       <div className="text-xs font-medium text-muted-foreground">

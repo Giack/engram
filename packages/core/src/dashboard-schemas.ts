@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  CodeRefsListSchema,
   ExpiresAtInputSchema,
   LogicalKeySchema,
   ProjectSlugSchema,
@@ -36,6 +37,7 @@ export const ListMemoriesInputSchema = z
     memory_type: MemoryTypeSchema.optional(),
     include_expired: z.boolean().default(false),
     stale_days: z.number().int().min(1).max(3650).optional(),
+    only_stale: z.boolean().default(false),
     expiring_within_days: z.number().int().min(1).max(365).optional(),
     status: z
       .enum(["active", "archived", "superseded", "all"])
@@ -56,6 +58,8 @@ export const UpdateMemoryInputSchema = z
     pinned: z.boolean().optional(),
     memory_type: MemoryTypeSchema.nullable().optional(),
     origin: MemoryOriginSchema.optional(),
+    code_refs: CodeRefsListSchema.optional(),
+    mark_verified: z.boolean().optional(),
     expires_at: ExpiresAtInputSchema,
   })
   .strict()
@@ -67,6 +71,8 @@ export const UpdateMemoryInputSchema = z
       v.pinned !== undefined ||
       v.memory_type !== undefined ||
       v.origin !== undefined ||
+      v.code_refs !== undefined ||
+      v.mark_verified !== undefined ||
       v.expires_at !== undefined,
     { message: "at least one field to update is required" },
   );

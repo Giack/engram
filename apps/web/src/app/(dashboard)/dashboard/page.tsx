@@ -1,7 +1,9 @@
 import Link from "next/link";
 import {
+  AlertTriangle,
   ArrowRight,
   Brain,
+  Code2,
   Cpu,
   FolderKanban,
   KeyRound,
@@ -12,6 +14,7 @@ import {
 } from "lucide-react";
 import {
   getWorkspace,
+  getWorkspaceTrustStats,
   listApiKeys,
   listMemories,
   memoryOps,
@@ -53,7 +56,7 @@ export default async function DashboardPage(): Promise<React.ReactElement> {
   const { authContext, session } = await requireDashboardAuth();
   const pool = getAppPool();
 
-  const [{ workspace }, { projects }, { api_keys }, memoriesRes] =
+  const [{ workspace }, { projects }, { api_keys }, memoriesRes, trustStats] =
     await Promise.all([
       getWorkspace(pool, authContext),
       memoryOps.projectList(pool, authContext, { include_archived: false }),
@@ -63,6 +66,7 @@ export default async function DashboardPage(): Promise<React.ReactElement> {
         limit: 100,
         offset: 0,
       }),
+      getWorkspaceTrustStats(pool, authContext),
     ]);
 
   const activeKeys = api_keys.filter((k) => !k.revoked_at).length;
@@ -185,6 +189,89 @@ export default async function DashboardPage(): Promise<React.ReactElement> {
             >
               Configure <ArrowRight className="size-3" />
             </Link>
+          </CardContent>
+        </Card>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardDescription>Est. tokens saved (month)</CardDescription>
+            <Sparkles className="size-4 text-emerald-500" />
+          </CardHeader>
+          <CardContent className="space-y-1">
+            <div className="text-2xl font-semibold tabular-nums">
+              {trustStats.estimated_tokens_saved_month.toLocaleString("en-US")}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {trustStats.reads_this_month.toLocaleString("en-US")} reads ·{" "}
+              {trustStats.brief_tokens_out_this_month.toLocaleString("en-US")}{" "}
+              brief tokens out
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardDescription>Code-grounded &amp; drift</CardDescription>
+            {trustStats.stale_count > 0 ? (
+              <AlertTriangle className="size-4 text-amber-500" />
+            ) : (
+              <Code2 className="size-4 text-muted-foreground" />
+            )}
+          </CardHeader>
+          <CardContent className="space-y-1">
+            <div className="flex items-center gap-2">
+              <span className="text-2xl font-semibold tabular-nums">
+                {trustStats.code_grounded_count}
+              </span>
+              {trustStats.stale_count > 0 ? (
+                <Badge
+                  variant="outline"
+                  className="border-amber-500/40 text-[11px] text-amber-700 dark:text-amber-400"
+                >
+                  {trustStats.stale_count} drifted
+                </Badge>
+              ) : (
+                <Badge variant="outline" className="text-[11px] text-muted-foreground">
+                  0 drifted
+                </Badge>
+              )}
+            </div>
+            <Link
+              href={
+                trustStats.stale_count > 0
+                  ? "/memories?lifecycle=drifted"
+                  : "/memories"
+              }
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            >
+              {trustStats.stale_count > 0
+                ? "Review drifted memories"
+                : "Browse code-grounded memories"}{" "}
+              <ArrowRight className="size-3" />
+            </Link>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardDescription>Security &amp; trust posture</CardDescription>
+            <ShieldCheck className="size-4 text-emerald-500" />
+          </CardHeader>
+          <CardContent className="space-y-1">
+            <div className="flex items-center gap-2">
+              <span className="text-xl font-semibold capitalize">
+                {workspace.secret_scan_mode}
+              </span>
+              <Badge variant="outline" className="font-mono text-[11px]">
+                secrets
+              </Badge>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {trustStats.untrusted_count} fenced untrusted ·{" "}
+              {trustStats.verified_count} verified
+            </p>
           </CardContent>
         </Card>
       </div>

@@ -73,4 +73,4 @@ Optional scopes are encouraged (e.g. `feat(core): ...`, `fix(mcp): ...`, `fix(we
 
 ## License
 
-By contributing to Engram, you agree that your contributions will be licensed under the [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`).
+By contributing to Engram, you agree that your contributions will be licensed under the [Apache License 2.0](LICENSE) (`Apache-2.0`).

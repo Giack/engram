@@ -188,6 +188,7 @@ export interface TrustEvalReport {
 
 export interface BenchmarkReport {
   generated_at: string;
+  engine?: "postgres" | "pglite";
   embeddings_mode: "offline-hash" | "live";
   embedding_model: string;
   tiers: TierReport[];

@@ -1,18 +1,21 @@
 /**
- * Seed a clean Postgres with the benchmark dataset via @engram/core ops.
+ * Seed a clean Postgres (or embedded PGLite) with the benchmark dataset via @engram/core ops.
  */
 
 import {
+  applyMigrations,
   authenticateBearer,
   contentHash,
+  defaultMigrationsDir,
   memoryOps,
   resetEmbeddingColumnCache,
   sha256Hex,
   type AuthContext,
+  type DbPool,
   type EmbeddingProvider,
   type MemoryOpsDeps,
 } from "@engram/core";
-import type { Pool } from "pg";
+import { PgliteDbPool } from "../packages/cli/src/storage/pglite.js";
 import {
   createAdminPool,
   createAppPool,
@@ -22,8 +25,8 @@ import {
 import type { BenchmarkMemory, Dataset } from "./types.js";
 
 export interface SeededBenchmark {
-  adminPool: Pool;
-  appPool: Pool;
+  adminPool: DbPool;
+  appPool: DbPool;
   workspaceId: string;
   userId: string;
   /** Full-access key (all projects). */
@@ -39,7 +42,7 @@ export interface SeededBenchmark {
 }
 
 async function insertExpiredDirect(
-  admin: Pool,
+  admin: DbPool,
   opts: {
     memory: BenchmarkMemory;
     workspaceId: string;
@@ -75,18 +78,15 @@ async function insertExpiredDirect(
       m.expires_at,
     ],
   );
-  return String(res.rows[0].id);
+  return String(res.rows[0]!.id);
 }
 
-export async function seedBenchmark(
+async function populateSeeded(
+  adminPool: DbPool,
+  appPool: DbPool,
   dataset: Dataset,
   provider: EmbeddingProvider,
 ): Promise<SeededBenchmark> {
-  resetEmbeddingColumnCache();
-  await resetAndMigrate();
-
-  const adminPool = createAdminPool();
-  const appPool = createAppPool();
   const deps: MemoryOpsDeps = { embeddings: provider };
 
   const fullKey = mintApiKeyRaw("eng_bench");
@@ -97,7 +97,7 @@ export async function seedBenchmark(
   const user = await adminPool.query(
     `INSERT INTO users (email) VALUES ('benchmark@example.com') RETURNING id`,
   );
-  const userId = String(user.rows[0].id);
+  const userId = String(user.rows[0]!.id);
 
   const ws = await adminPool.query(
     `INSERT INTO workspaces (slug, name, plan, allow_personal_lessons_overlay, embeddings_mode)
@@ -105,7 +105,7 @@ export async function seedBenchmark(
      RETURNING id`,
     [dataset.workspace_slug, dataset.workspace_name],
   );
-  const workspaceId = String(ws.rows[0].id);
+  const workspaceId = String(ws.rows[0]!.id);
 
   await adminPool.query(
     `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'owner')`,
@@ -119,7 +119,7 @@ export async function seedBenchmark(
        RETURNING id`,
       [workspaceId, p.slug, p.name, p.repo_url, p.default_tags],
     );
-    projectIds.set(p.slug, String(row.rows[0].id));
+    projectIds.set(p.slug, String(row.rows[0]!.id));
   }
 
   await adminPool.query(
@@ -237,7 +237,7 @@ export async function seedBenchmark(
         [id, literal, provider.model],
       );
     } catch {
-      // halfvec may be absent in some envs — FTS-only still valid
+      // halfvec may be absent in some envs (e.g. PGLite) — FTS-only still valid
     }
   }
 
@@ -255,7 +255,45 @@ export async function seedBenchmark(
   };
 }
 
+export async function seedBenchmark(
+  dataset: Dataset,
+  provider: EmbeddingProvider,
+): Promise<SeededBenchmark> {
+  resetEmbeddingColumnCache();
+  await resetAndMigrate();
+
+  const adminPool = createAdminPool();
+  const appPool = createAppPool();
+  try {
+    return await populateSeeded(adminPool, appPool, dataset, provider);
+  } catch (err) {
+    await appPool.end().catch(() => {});
+    await adminPool.end().catch(() => {});
+    throw err;
+  }
+}
+
+export async function seedBenchmarkPglite(
+  dataset: Dataset,
+  provider: EmbeddingProvider,
+): Promise<SeededBenchmark> {
+  resetEmbeddingColumnCache();
+  const pool = new PgliteDbPool({ dataDir: "memory://" });
+  try {
+    await applyMigrations({
+      client: pool,
+      migrationsDir: defaultMigrationsDir(),
+    });
+    return await populateSeeded(pool, pool, dataset, provider);
+  } catch (err) {
+    await pool.end().catch(() => {});
+    throw err;
+  }
+}
+
 export async function closeSeeded(seeded: SeededBenchmark): Promise<void> {
   await seeded.appPool.end();
-  await seeded.adminPool.end();
+  if (seeded.adminPool !== seeded.appPool) {
+    await seeded.adminPool.end();
+  }
 }

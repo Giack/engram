@@ -91,6 +91,10 @@ export interface ApiKeyRow {
   created_at: Date;
 }
 
+import type { CodeRef } from "./code-refs.js";
+
+export type { CodeRef };
+
 export interface Memory {
   id: string;
   scope: MemoryScope;
@@ -111,6 +115,11 @@ export interface Memory {
   memory_type: MemoryType | null;
   expires_at: Date | null;
   last_hit_at: Date | null;
+  /** Repository file paths / globs / symbols grounded to this memory. */
+  code_refs: CodeRef[];
+  verified_at: Date | null;
+  stale_reason: string | null;
+  stale_detected_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }

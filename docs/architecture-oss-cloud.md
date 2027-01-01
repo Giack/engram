@@ -1,6 +1,6 @@
 # OSS vs Managed Cloud Architecture
 
-Engram keeps its open-source core (`AGPL-3.0`) 100% self-hostable with zero cloud dependencies, Stripe SDKs, or artificial lock-in. Managed-cloud concerns (plan quotas, per-tenant rate limiting, and billing webhooks) are isolated behind pluggable interfaces in `@engram/core` that default to zero-overhead no-ops.
+Engram keeps its open-source core (`Apache-2.0`) 100% self-hostable with zero cloud dependencies, Stripe SDKs, or artificial lock-in. Managed-cloud concerns (plan quotas, per-tenant rate limiting, and billing webhooks) are isolated behind pluggable interfaces in `@engram/core` that default to zero-overhead no-ops.
 
 ## Edition Switch (`ENGRAM_EDITION`)
 

@@ -1,7 +1,14 @@
 -- Engram Phase 1 schema: multi-tenant shared LLM memory with RLS
 -- Compatible with PostgreSQL 16+ (pgvector optional)
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+DO $$
+BEGIN
+  CREATE EXTENSION IF NOT EXISTS pgcrypto;
+EXCEPTION
+  WHEN OTHERS THEN
+    RAISE NOTICE 'pgcrypto not available; continuing with built-in gen_random_uuid()';
+END
+$$;
 
 DO $$
 BEGIN
