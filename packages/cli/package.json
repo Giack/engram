@@ -1,6 +1,6 @@
 {
   "name": "@engram-team/cli",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "license": "Apache-2.0",
   "description": "Local-first CLI and stdio MCP server for Engram shared coding-agent memory (PGLite embedded Postgres + PR drift detector + Team/Cloud sync)",
   "type": "module",
