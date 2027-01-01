@@ -1,4 +1,4 @@
-import type { PoolClient } from "pg";
+import type { DbClient } from "./db.js";
 
 function monthStart(d = new Date()): string {
   const y = d.getUTCFullYear();
@@ -7,7 +7,7 @@ function monthStart(d = new Date()): string {
 }
 
 export async function meterRead(
-  client: PoolClient,
+  client: DbClient,
   workspaceId: string,
   briefTokensOut = 0,
 ): Promise<void> {
@@ -25,7 +25,7 @@ export async function meterRead(
 }
 
 export async function meterWrite(
-  client: PoolClient,
+  client: DbClient,
   workspaceId: string,
 ): Promise<void> {
   const month = monthStart();

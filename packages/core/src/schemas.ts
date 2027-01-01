@@ -1,5 +1,10 @@
 import { z } from "zod";
 import {
+  MAX_CODE_REFS,
+  normalizeCodePath,
+  normalizeCodeRefs,
+} from "./code-refs.js";
+import {
   MemoryOriginSchema,
   MemoryScopeSchema,
   MemoryTypeSchema,
@@ -47,6 +52,56 @@ export const TtlSecondsSchema = z.number().int().min(60).max(31_536_000).optiona
 export const DedupeModeSchema = z.enum(["warn", "auto", "off"]);
 export type DedupeMode = z.infer<typeof DedupeModeSchema>;
 
+/** Repository-relative path, directory prefix, or glob (rejects `..`). */
+export const CodePathSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(240)
+  .transform((value, ctx) => {
+    try {
+      return normalizeCodePath(value);
+    } catch (err) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: err instanceof Error ? err.message : "Invalid code path",
+      });
+      return z.NEVER;
+    }
+  });
+
+export const CodeRefSchema = z.object({
+  path: CodePathSchema,
+  repo: z.string().trim().min(1).max(200).optional(),
+  symbol: z.string().trim().min(1).max(160).optional(),
+  git_sha: z
+    .string()
+    .trim()
+    .regex(/^[a-fA-F0-9]{7,40}$/, {
+      message: "git_sha must be a 7-40 char hex commit hash",
+    })
+    .optional(),
+});
+
+export const CodeRefsListSchema = z
+  .array(CodeRefSchema)
+  .max(MAX_CODE_REFS)
+  .transform((refs) => normalizeCodeRefs(refs));
+
+export const ChangedCodeFileSchema = z.object({
+  path: CodePathSchema,
+  status: z.enum(["added", "modified", "deleted", "renamed"]),
+  previous_path: CodePathSchema.optional(),
+});
+
+export const CheckDriftInputSchema = z.object({
+  changed_files: z.array(ChangedCodeFileSchema).max(1000),
+  project_slug: z.string().min(1).optional(),
+  mark_stale: z.boolean().default(false),
+});
+
+export type CheckDriftInput = z.infer<typeof CheckDriftInputSchema>;
+
 export const GetBriefInputSchema = z
   .object({
     project_slug: z.string().min(1).optional(),
@@ -54,6 +109,8 @@ export const GetBriefInputSchema = z
     tags: TagsListSchema.optional(),
     include_personal_lessons: z.boolean().default(true),
     max_tokens: z.number().int().min(300).max(4000).default(1800),
+    /** Optional repository paths/globs to boost/include code-grounded memories. */
+    paths: z.array(CodePathSchema).max(MAX_CODE_REFS).optional(),
     /** Optional FTS / hybrid relevance hint for workspace + user lessons. */
     task_hint: z.string().trim().min(1).max(500).optional(),
     /**
@@ -78,6 +135,7 @@ export const SearchInputSchema = z.object({
     .min(1)
     .default(["project", "workspace", "user"]),
   tags: TagsListSchema.optional(),
+  paths: z.array(CodePathSchema).max(MAX_CODE_REFS).optional(),
   memory_type: MemoryTypeSchema.optional(),
   updated_after: IsoTimestampSchema.optional(),
   updated_before: IsoTimestampSchema.optional(),
@@ -118,6 +176,7 @@ export const UpsertContextInputSchema = z.object({
   source_agent: z.string().min(1),
   origin: MemoryOriginSchema.optional().default("agent"),
   memory_type: MemoryTypeSchema.nullable().optional(),
+  code_refs: CodeRefsListSchema.optional(),
   expires_at: ExpiresAtInputSchema,
   ttl_seconds: TtlSecondsSchema,
   /**
@@ -144,6 +203,7 @@ const LessonFieldsSchema = z.object({
   origin: MemoryOriginSchema.optional().default("agent"),
   pinned: z.boolean().default(false),
   memory_type: MemoryTypeSchema.nullable().optional(),
+  code_refs: CodeRefsListSchema.optional(),
   expires_at: ExpiresAtInputSchema,
   ttl_seconds: TtlSecondsSchema,
   dedupe: DedupeModeSchema.default("warn"),

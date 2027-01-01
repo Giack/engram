@@ -13,3 +13,5 @@ package-lock.json
 .vercel/
 .env*
 !.env.example
+packages/cli/migrations/
+packages/cli/skills/

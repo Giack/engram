@@ -1,4 +1,4 @@
-import type { Pool, PoolClient } from "pg";
+import type { DbClient, DbPool } from "./db.js";
 import { sha256Hex } from "./hash.js";
 import {
   looksLikeJwt,
@@ -96,7 +96,7 @@ function extractBearer(authorization: string | undefined | null): string {
 }
 
 async function authenticateApiKey(
-  db: Pool | PoolClient,
+  db: DbPool | DbClient,
   raw: string,
 ): Promise<AuthContext> {
   // Never log or persist `raw`.
@@ -139,7 +139,7 @@ async function authenticateApiKey(
 }
 
 async function authenticateOauthJwt(
-  db: Pool | PoolClient,
+  db: DbPool | DbClient,
   raw: string,
   oauth: OauthConfig,
 ): Promise<AuthContext> {
@@ -212,7 +212,7 @@ async function authenticateOauthJwt(
  * - JWT (when `options.oauth` is set) → JWKS verify + external id mapping.
  */
 export async function authenticateBearer(
-  db: Pool | PoolClient,
+  db: DbPool | DbClient,
   authorization: string | undefined | null,
   options?: AuthenticateBearerOptions,
 ): Promise<AuthContext> {

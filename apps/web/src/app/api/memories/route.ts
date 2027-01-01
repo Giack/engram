@@ -47,6 +47,8 @@ export async function GET(req: Request): Promise<Response> {
       include_expired:
         url.searchParams.get("include_expired") === "true" ? true : undefined,
       stale_days: staleDaysRaw ? Number(staleDaysRaw) : undefined,
+      only_stale:
+        url.searchParams.get("only_stale") === "true" ? true : undefined,
       expiring_within_days: expiringRaw ? Number(expiringRaw) : undefined,
       status: url.searchParams.get("status") ?? undefined,
       limit: url.searchParams.get("limit")

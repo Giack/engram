@@ -1,0 +1,81 @@
+name: Publish npm CLI
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run npm publish with --dry-run (do not upload to registry)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: npm-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Upgrade npm for native OIDC Trusted Publishing
+        run: npm install -g npm@latest && npm --version
+
+      - name: Enable pnpm via Corepack
+        run: corepack enable && pnpm --version
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify tag matches CLI package version
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./packages/cli/package.json').version")"
+          echo "Tag version: ${TAG_VERSION} | Package version: ${PKG_VERSION}"
+          if [ "${TAG_VERSION}" != "${PKG_VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match packages/cli/package.json version ${PKG_VERSION}"
+            exit 1
+          fi
+
+      - name: Build and typecheck @engram-team/cli
+        run: |
+          pnpm --filter @engram/core build
+          pnpm --filter @engram-team/cli build
+          pnpm --filter @engram-team/cli typecheck
+
+      - name: Smoke-test packed tarball outside monorepo
+        run: |
+          mkdir -p /tmp/engram-pack-check /tmp/engram-standalone-test
+          pnpm --filter @engram-team/cli pack --pack-destination /tmp/engram-pack-check
+          TARBALL="$(ls /tmp/engram-pack-check/*.tgz | head -n 1)"
+          echo "Packed: ${TARBALL}"
+          cd /tmp/engram-standalone-test
+          npm init -y >/dev/null
+          npm install --omit=dev "${TARBALL}"
+          ./node_modules/.bin/engram --version
+          ./node_modules/.bin/engram audit --cwd-only --no-color
+          ./node_modules/.bin/engram init --dry-run
+
+      - name: Publish @engram-team/cli (dry run)
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run == true
+        run: pnpm --filter @engram-team/cli publish --access public --no-git-checks --dry-run
+
+      - name: Publish @engram-team/cli to npm (OIDC Trusted Publishing)
+        if: github.event_name == 'push' || inputs.dry_run == false
+        run: pnpm --filter @engram-team/cli publish --access public --provenance --no-git-checks

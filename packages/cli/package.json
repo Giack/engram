@@ -1,0 +1,63 @@
+{
+  "name": "@engram-team/cli",
+  "version": "0.5.0",
+  "license": "Apache-2.0",
+  "description": "Local-first CLI and stdio MCP server for Engram shared coding-agent memory (PGLite embedded Postgres + PR drift detector + Team/Cloud sync)",
+  "type": "module",
+  "bin": {
+    "engram": "./dist/bin.js"
+  },
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "migrations",
+    "skills",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Giack/engram.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/Giack/engram#readme",
+  "bugs": {
+    "url": "https://github.com/Giack/engram/issues"
+  },
+  "keywords": [
+    "mcp",
+    "claude-code",
+    "cursor",
+    "codex",
+    "ai-agents",
+    "agent-memory",
+    "pglite",
+    "postgresql",
+    "engram"
+  ],
+  "scripts": {
+    "prebuild": "tsx ../../scripts/sync-cli-assets.ts",
+    "build": "tsx ../../scripts/bundle-cli.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "jose": "^6.3.1",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@engram/core": "workspace:*",
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.12",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

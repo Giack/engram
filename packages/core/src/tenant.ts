@@ -1,4 +1,4 @@
-import type { Pool, PoolClient } from "pg";
+import type { DbClient, DbPool } from "./db.js";
 import type { AuthContext } from "./types.js";
 
 /**
@@ -7,9 +7,9 @@ import type { AuthContext } from "./types.js";
  * under Supavisor / PgBouncer transaction pooling.
  */
 export async function withTenantTx<T>(
-  pool: Pool,
+  pool: DbPool,
   auth: AuthContext,
-  fn: (client: PoolClient) => Promise<T>,
+  fn: (client: DbClient) => Promise<T>,
 ): Promise<T> {
   const client = await pool.connect();
   try {

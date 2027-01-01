@@ -1,4 +1,6 @@
 export * from "./types.js";
+export * from "./code-refs.js";
+export * from "./db.js";
 export * from "./hash.js";
 export * from "./secrets.js";
 export * from "./auth.js";
@@ -16,3 +18,10 @@ export * from "./edition.js";
 export * from "./quotas.js";
 export * from "./rate-limit.js";
 export * from "./billing.js";
+export * from "./migrate.js";
+export * from "./mcp/tools.js";
+export * from "./mcp/skills.js";
+export * from "./mcp/handler.js";
+export * from "./importers/index.js";
+export * from "./importers/apply.js";
+export * as legacyContextImport from "./context-import.js";

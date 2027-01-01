@@ -1,4 +1,4 @@
-import type { Pool, PoolClient } from "pg";
+import type { DbClient, DbPool } from "./db.js";
 import { resolveEdition, type Edition } from "./edition.js";
 import { hasEmbeddingColumn } from "./ops.js";
 import { EngramError, type Plan } from "./types.js";
@@ -68,8 +68,8 @@ export interface QuotaCheckContext {
   userId?: string;
   plan?: Plan;
   increment?: number;
-  client?: PoolClient;
-  pool?: Pool;
+  client?: DbClient;
+  pool?: DbPool;
 }
 
 export interface QuotaDecision {
@@ -141,12 +141,12 @@ export class PlanQuotaEnforcer implements QuotaEnforcer {
     };
   }
 
-  private queryTarget(ctx: QuotaCheckContext): Pool | PoolClient {
+  private queryTarget(ctx: QuotaCheckContext): DbPool | DbClient {
     const db = ctx.client ?? ctx.pool;
     if (!db) {
       throw new EngramError(
         "internal",
-        "PlanQuotaEnforcer requires a Pool or PoolClient in context",
+        "PlanQuotaEnforcer requires a DbPool or DbClient in context",
         500,
       );
     }

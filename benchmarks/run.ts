@@ -25,7 +25,7 @@ import {
   pctReduction,
 } from "./metrics.js";
 import { indexMemoryMd, searchMemoryMd } from "./memory-md.js";
-import { closeSeeded, seedBenchmark } from "./seed.js";
+import { closeSeeded, seedBenchmark, seedBenchmarkPglite } from "./seed.js";
 import { evaluateTrust } from "./trust-eval.js";
 import type {
   BenchmarkReport,
@@ -41,11 +41,13 @@ const ALL_TIERS: ScaleTier[] = ["small", "medium", "large"];
 function parseArgs(argv: string[]): {
   tiers: ScaleTier[];
   live: boolean;
+  pglite: boolean;
   json: boolean;
   out?: string;
   project: string;
 } {
   let live = false;
+  let pglite = false;
   let json = false;
   let out: string | undefined;
   let project = "backend-api";
@@ -53,6 +55,7 @@ function parseArgs(argv: string[]): {
 
   for (const arg of argv) {
     if (arg === "--live-embeddings") live = true;
+    else if (arg === "--pglite") pglite = true;
     else if (arg === "--json") json = true;
     else if (arg.startsWith("--tier=")) {
       const t = arg.slice("--tier=".length) as ScaleTier;
@@ -69,7 +72,7 @@ function parseArgs(argv: string[]): {
       process.exit(0);
     }
   }
-  return { tiers: tiers ?? ALL_TIERS, live, json, out, project };
+  return { tiers: tiers ?? ALL_TIERS, live, pglite, json, out, project };
 }
 
 function printHelp(): void {
@@ -77,13 +80,14 @@ function printHelp(): void {
 
 Options:
   --tier=small|medium|large   Run a single scale tier (default: all)
+  --pglite                    Use embedded in-memory PGLite (no Docker/Postgres needed)
   --live-embeddings           Use AI_GATEWAY_API_KEY / OPENAI_API_KEY provider
   --json                      Print JSON instead of Markdown
   --out=path                  Also write the report to a file
   --project=slug              Primary project for bootstrap (default: backend-api)
   -h, --help                  Show this help
 
-Requires Postgres (same as pnpm test):
+Requires Postgres unless --pglite is passed (same as pnpm test):
   DATABASE_URL=postgres://engram_admin:…@127.0.0.1:5432/engram_test
   DATABASE_APP_URL=postgres://engram_app:…@127.0.0.1:5432/engram_test
 `);
@@ -109,6 +113,7 @@ async function runTier(
   tier: ScaleTier,
   opts: {
     live: boolean;
+    pglite: boolean;
     project: string;
     provider: ReturnType<typeof resolveBenchmarkEmbeddings>["provider"];
   },
@@ -128,7 +133,9 @@ async function runTier(
   void mdIndex.projectMd.get(opts.project);
   const mdBootstrapLatency = performance.now() - tMd0;
 
-  const seeded = await seedBenchmark(dataset, opts.provider);
+  const seeded = opts.pglite
+    ? await seedBenchmarkPglite(dataset, opts.provider)
+    : await seedBenchmark(dataset, opts.provider);
   try {
     const engramBoot = await engramBootstrap(
       seeded,
@@ -221,6 +228,11 @@ async function runTier(
 
 function buildNotes(report: BenchmarkReport): string[] {
   const notes: string[] = [
+    ...(report.engine === "pglite"
+      ? [
+          "Engine: embedded PGLite (FTS-only, pgvector skipped); run without --pglite against Postgres + pgvector for hybrid vector + non-superuser FORCE RLS benchmarking.",
+        ]
+      : []),
     "Token estimates use Engram's estimateTokens (~4 chars/token), same as brief budgeting.",
     "MEMORY.md baseline keeps expired memories in the file (honest flat-file behavior).",
     "Engram path measures brief(compact markdown) + search hit list + get(top-3) bodies.",
@@ -277,7 +289,7 @@ function buildNotes(report: BenchmarkReport): string[] {
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
 
-  if (!process.env["DATABASE_URL"] && !process.env["DATABASE_APP_URL"]) {
+  if (!args.pglite && !process.env["DATABASE_URL"] && !process.env["DATABASE_APP_URL"]) {
     console.error(dbUnavailableMessage(new Error("DATABASE_URL unset")));
     process.exit(2);
   }
@@ -298,6 +310,7 @@ async function main(): Promise<void> {
       process.stderr.write(`Running tier=${tier}…\n`);
       const result = await runTier(tier, {
         live: args.live,
+        pglite: args.pglite,
         project: args.project,
         provider: embeddings.provider,
       });
@@ -324,6 +337,7 @@ async function main(): Promise<void> {
 
   const report: BenchmarkReport = {
     generated_at: new Date().toISOString(),
+    engine: args.pglite ? "pglite" : "postgres",
     embeddings_mode: embeddings.mode,
     embedding_model: embeddings.model,
     tiers,

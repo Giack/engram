@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Pool, PoolClient } from "pg";
+import type { DbClient, DbPool } from "./db.js";
 import {
   ADMIN_ROLES,
   assertProjectAllowed,
@@ -32,6 +32,7 @@ import {
   type UpdateMemoryInput,
   type UpdateWorkspaceInput,
 } from "./dashboard-schemas.js";
+import { extractCodePaths } from "./code-refs.js";
 import { contentHash, sha256Hex } from "./hash.js";
 import { meterRead, meterWrite } from "./metering.js";
 import { applySecretGuardrail } from "./secrets.js";
@@ -147,7 +148,7 @@ export function mintApiKeySecret(): string {
  * users.external_auth_id + workspaces.external_org_id.
  */
 export async function authContextFromExternalIds(
-  db: Pool | PoolClient,
+  db: DbPool | DbClient,
   externalAuthId: string,
   externalOrgId: string,
   opts?: {
@@ -214,7 +215,7 @@ export async function authContextFromExternalIds(
 }
 
 async function ensureUserAndWorkspace(
-  db: Pool | PoolClient,
+  db: DbPool | DbClient,
   input: {
     external_auth_id: string;
     email: string;
@@ -324,7 +325,7 @@ async function ensureUserAndWorkspace(
  * Prefer lookup by external_* ids; slug is only used on first insert.
  */
 export async function provisionEngramTenant(
-  db: Pool | PoolClient,
+  db: DbPool | DbClient,
   rawInput: unknown,
 ): Promise<{ userId: string; workspaceId: string }> {
   const input: ProvisionTenantInput =
@@ -348,7 +349,7 @@ export async function provisionEngramTenant(
  * organization membership. Updates existing role on conflict.
  */
 export async function syncWorkspaceMembership(
-  db: Pool | PoolClient,
+  db: DbPool | DbClient,
   rawInput: unknown,
 ): Promise<{ userId: string; workspaceId: string; role: MemberRole }> {
   const input: SyncWorkspaceMembershipInput =
@@ -373,7 +374,7 @@ export async function syncWorkspaceMembership(
  * active API keys for that workspace (leaves other workspaces untouched).
  */
 export async function removeWorkspaceMembership(
-  db: Pool | PoolClient,
+  db: DbPool | DbClient,
   rawInput: unknown,
 ): Promise<{ removed: boolean; revokedKeysCount: number }> {
   const input: RemoveWorkspaceMembershipInput =
@@ -421,7 +422,7 @@ export async function removeWorkspaceMembership(
 }
 
 export async function projectSetArchived(
-  pool: Pool,
+  pool: DbPool,
   auth: AuthContext,
   rawInput: unknown,
 ): Promise<{ project: ProjectSummary }> {
@@ -477,7 +478,7 @@ export async function projectSetArchived(
 }
 
 export async function listMemories(
-  pool: Pool,
+  pool: DbPool,
   auth: AuthContext,
   rawInput: unknown,
 ): Promise<{ memories: MemoryListItem[]; total: number }> {
@@ -590,6 +591,10 @@ export async function listMemories(
       );
     }
 
+    if (input.only_stale) {
+      clauses.push(`m.stale_detected_at IS NOT NULL`);
+    }
+
     if (input.expiring_within_days !== undefined) {
       params.push(input.expiring_within_days);
       clauses.push(
@@ -658,7 +663,7 @@ export async function listMemories(
  * Enforces workspace RLS via withTenantTx and projectAccessMode for project rows.
  */
 export async function listMemoryRevisions(
-  pool: Pool,
+  pool: DbPool,
   auth: AuthContext,
   rawInput: unknown,
 ): Promise<{ revisions: MemoryRevisionItem[] }> {
@@ -731,7 +736,7 @@ export async function listMemoryRevisions(
 }
 
 export async function updateMemory(
-  pool: Pool,
+  pool: DbPool,
   auth: AuthContext,
   rawInput: unknown,
 ): Promise<{ memory: Memory; redacted_secrets?: string[] }> {
@@ -784,6 +789,11 @@ export async function updateMemory(
       input.origin !== undefined
         ? input.origin
         : mapMemory(prev).origin;
+    const prevMem = mapMemory(prev);
+    const nextCodeRefs =
+      input.code_refs !== undefined ? input.code_refs : prevMem.code_refs;
+    const nextCodePaths = extractCodePaths(nextCodeRefs);
+    const markVerified = Boolean(input.mark_verified);
     const expiresAt =
       input.expires_at !== undefined
         ? input.expires_at === null
@@ -805,6 +815,11 @@ export async function updateMemory(
         expires_at = $7,
         content_hash = $8,
         origin = $9,
+        code_refs = $10::jsonb,
+        code_paths = $11::text[],
+        verified_at = CASE WHEN $12::boolean THEN now() ELSE verified_at END,
+        stale_reason = CASE WHEN $12::boolean THEN NULL ELSE stale_reason END,
+        stale_detected_at = CASE WHEN $12::boolean THEN NULL ELSE stale_detected_at END,
         updated_at = now()
       WHERE id = $1
       RETURNING *
@@ -819,6 +834,9 @@ export async function updateMemory(
         expiresAt,
         hash,
         origin,
+        JSON.stringify(nextCodeRefs),
+        nextCodePaths,
+        markVerified,
       ],
     );
     if (!res.rows[0]) {
@@ -833,7 +851,7 @@ export async function updateMemory(
 }
 
 export async function setMemoryPinned(
-  pool: Pool,
+  pool: DbPool,
   auth: AuthContext,
   rawInput: unknown,
 ): Promise<{ memory: Memory }> {
@@ -865,7 +883,7 @@ export async function setMemoryPinned(
 }
 
 export async function listApiKeys(
-  pool: Pool,
+  pool: DbPool,
   auth: AuthContext,
 ): Promise<{ api_keys: ApiKeySummary[] }> {
   requirePermission(auth, "read");
@@ -908,7 +926,7 @@ export async function listApiKeys(
 }
 
 export async function mintApiKey(
-  pool: Pool,
+  pool: DbPool,
   auth: AuthContext,
   rawInput: unknown,
 ): Promise<{ api_key: ApiKeySummary; secret: string }> {
@@ -959,7 +977,7 @@ export async function mintApiKey(
 }
 
 export async function revokeApiKey(
-  pool: Pool,
+  pool: DbPool,
   auth: AuthContext,
   rawInput: unknown,
 ): Promise<{ api_key: ApiKeySummary }> {
@@ -1012,7 +1030,7 @@ export async function revokeApiKey(
 }
 
 export async function getWorkspace(
-  pool: Pool,
+  pool: DbPool,
   auth: AuthContext,
 ): Promise<{ workspace: WorkspaceSummary }> {
   requirePermission(auth, "read");
@@ -1040,7 +1058,7 @@ export async function getWorkspace(
 }
 
 export async function updateWorkspace(
-  pool: Pool,
+  pool: DbPool,
   auth: AuthContext,
   rawInput: unknown,
 ): Promise<{ workspace: WorkspaceSummary }> {
@@ -1074,6 +1092,98 @@ export async function updateWorkspace(
     await meterWrite(client, auth.workspaceId);
     return {
       workspace: mapWorkspace(res.rows[0] as Record<string, unknown>),
+    };
+  });
+}
+
+export interface WorkspaceTrustStats {
+  total_active: number;
+  code_grounded_count: number;
+  stale_count: number;
+  verified_count: number;
+  untrusted_count: number;
+  reads_this_month: number;
+  writes_this_month: number;
+  brief_tokens_out_this_month: number;
+  estimated_tokens_saved_month: number;
+}
+
+/**
+ * Workspace-level trust, drift health, and estimated token savings metrics.
+ * Executed strictly inside `withTenantTx` (RLS-enforced).
+ */
+export async function getWorkspaceTrustStats(
+  pool: DbPool,
+  auth: AuthContext,
+): Promise<WorkspaceTrustStats> {
+  return withTenantTx(pool, auth, async (client) => {
+    const memRes = await client.query<{
+      total_active: number;
+      code_grounded_count: number;
+      stale_count: number;
+      verified_count: number;
+      untrusted_count: number;
+      total_active_chars: string;
+    }>(
+      `
+      SELECT
+        count(*)::int AS total_active,
+        count(*) FILTER (WHERE cardinality(code_paths) > 0)::int AS code_grounded_count,
+        count(*) FILTER (WHERE stale_detected_at IS NOT NULL)::int AS stale_count,
+        count(*) FILTER (WHERE verified_at IS NOT NULL)::int AS verified_count,
+        count(*) FILTER (WHERE origin = 'external_unverified')::int AS untrusted_count,
+        coalesce(sum(length(title) + length(content)), 0)::bigint::text AS total_active_chars
+      FROM memories
+      WHERE workspace_id = $1
+        AND scope IN ('project', 'workspace')
+        AND status = 'active'
+        AND (expires_at IS NULL OR expires_at > now())
+      `,
+      [auth.workspaceId],
+    );
+
+    const usageRes = await client.query<{
+      reads_count: string;
+      writes_count: string;
+      brief_tokens_out: string;
+    }>(
+      `
+      SELECT
+        coalesce(reads_count, 0)::bigint::text AS reads_count,
+        coalesce(writes_count, 0)::bigint::text AS writes_count,
+        coalesce(brief_tokens_out, 0)::bigint::text AS brief_tokens_out
+      FROM usage_monthly
+      WHERE workspace_id = $1
+        AND month = date_trunc('month', now() AT TIME ZONE 'UTC')::date
+      LIMIT 1
+      `,
+      [auth.workspaceId],
+    );
+
+    const m = memRes.rows[0];
+    const u = usageRes.rows[0];
+    const totalActive = Number(m?.total_active ?? 0);
+    const totalActiveChars = Number(m?.total_active_chars ?? 0);
+    const readsThisMonth = Number(u?.reads_count ?? 0);
+    const writesThisMonth = Number(u?.writes_count ?? 0);
+    const briefTokensOut = Number(u?.brief_tokens_out ?? 0);
+
+    const flatDumpTokens = Math.ceil(totalActiveChars / 4);
+    const estimatedSaved =
+      readsThisMonth > 0 && flatDumpTokens > 0
+        ? Math.max(0, readsThisMonth * flatDumpTokens - briefTokensOut)
+        : 0;
+
+    return {
+      total_active: totalActive,
+      code_grounded_count: Number(m?.code_grounded_count ?? 0),
+      stale_count: Number(m?.stale_count ?? 0),
+      verified_count: Number(m?.verified_count ?? 0),
+      untrusted_count: Number(m?.untrusted_count ?? 0),
+      reads_this_month: readsThisMonth,
+      writes_this_month: writesThisMonth,
+      brief_tokens_out_this_month: briefTokensOut,
+      estimated_tokens_saved_month: estimatedSaved,
     };
   });
 }

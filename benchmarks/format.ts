@@ -45,6 +45,7 @@ export function formatReportMarkdown(report: BenchmarkReport): string {
     `# Engram vs MEMORY.md benchmark`,
     "",
     `Generated: ${report.generated_at}`,
+    ...(report.engine ? [`Engine: **${report.engine}**`] : []),
     `Embeddings: **${report.embeddings_mode}** (\`${report.embedding_model}\`)`,
     "",
     "## Results",

@@ -1,13 +1,13 @@
 {
   "name": "engram",
   "private": true,
-  "version": "0.4.0",
-  "license": "AGPL-3.0-only",
+  "version": "0.5.0",
+  "license": "Apache-2.0",
   "description": "Engram — multi-tenant shared LLM memory MCP service",
   "packageManager": "pnpm@10.33.4",
   "scripts": {
-    "build": "pnpm --filter @engram/core build && pnpm --filter @engram/mcp build && pnpm --filter @engram/web build",
-    "typecheck": "pnpm --filter @engram/core typecheck && pnpm --filter @engram/mcp typecheck && pnpm --filter @engram/web typecheck",
+    "build": "pnpm --filter @engram/core build && pnpm --filter @engram/mcp build && pnpm --filter @engram/web build && pnpm --filter @engram-team/cli build",
+    "typecheck": "pnpm --filter @engram/core typecheck && pnpm --filter @engram/mcp typecheck && pnpm --filter @engram/web typecheck && pnpm --filter @engram-team/cli typecheck",
     "test": "vitest run",
     "test:watch": "vitest",
     "benchmark": "pnpm --filter @engram/core build && tsx benchmarks/run.ts",
@@ -19,7 +19,8 @@
     "dev:mcp": "pnpm --filter @engram/mcp dev",
     "dev:web": "pnpm --filter @engram/web dev",
     "sync-skills": "tsx scripts/sync-skills.ts",
-    "pretest": "pnpm sync-skills"
+    "sync-cli-assets": "tsx scripts/sync-cli-assets.ts",
+    "pretest": "pnpm sync-skills && pnpm sync-cli-assets"
   },
   "dependencies": {
     "@engram/core": "workspace:*",
