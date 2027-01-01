@@ -10,6 +10,7 @@
     "typecheck": "pnpm --filter @engram/core typecheck && pnpm --filter @engram/mcp typecheck && pnpm --filter @engram/web typecheck && pnpm --filter @engram-team/cli typecheck",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:e2e:docker": "tsx scripts/e2e-docker.ts",
     "benchmark": "pnpm --filter @engram/core build && tsx benchmarks/run.ts",
     "db:migrate": "pnpm --filter @engram/core build && tsx scripts/migrate.ts",
     "backfill-embeddings": "tsx scripts/backfill-embeddings.ts",
