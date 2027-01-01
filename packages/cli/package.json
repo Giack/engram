@@ -52,7 +52,7 @@
   },
   "devDependencies": {
     "@engram/core": "workspace:*",
-    "@types/node": "^22.15.0",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.25.12",
     "tsx": "^4.19.0",
     "typescript": "^5.8.0"
