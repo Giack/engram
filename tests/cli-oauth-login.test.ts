@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -233,5 +234,124 @@ describe("CLI OAuth credentials store & login flow", () => {
     const out = runLogout({ all: true, credentialsPath: credsPath });
     expect(out.removed).toEqual([`${mcpOrigin}/mcp`]);
     expect(out.remaining).toBe(0);
+  });
+
+  it("exits promptly even when browser holds an HTTP/1.1 keep-alive connection open", async () => {
+    const credsPath = makeTempCredsPath("keepalive");
+    const mcpOrigin = "https://engram.example.com";
+    const asOrigin = "https://engram-web.example.com";
+
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url === `${mcpOrigin}/.well-known/oauth-protected-resource`) {
+        return new Response(
+          JSON.stringify({
+            resource: `${mcpOrigin}/mcp`,
+            authorization_servers: [asOrigin],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === `${asOrigin}/.well-known/oauth-authorization-server`) {
+        return new Response(
+          JSON.stringify({
+            issuer: asOrigin,
+            authorization_endpoint: `${asOrigin}/oauth2/authorize`,
+            token_endpoint: `${asOrigin}/oauth2/token`,
+            registration_endpoint: `${asOrigin}/oauth2/register`,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === `${asOrigin}/oauth2/register`) {
+        return new Response(JSON.stringify({ client_id: "dcr-cli-ka" }), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === `${asOrigin}/oauth2/token`) {
+        return new Response(
+          JSON.stringify({
+            access_token: "header.payload.ka",
+            refresh_token: "rt-ka-1",
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === `${mcpOrigin}/mcp`) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { structuredContent: { projects: [{ slug: "engram" }] } },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected URL in mock fetch: ${url}`);
+    };
+
+    let clientSocket: Socket | null = null;
+    let idleSocket: Socket | null = null;
+    let rawResponse = "";
+    let responseDone: Promise<void> | null = null;
+    try {
+      const start = Date.now();
+      const res = await runLogin({
+        url: `${mcpOrigin}/mcp`,
+        credentialsPath: credsPath,
+        fetchImpl: fakeFetch,
+        noOpen: true,
+        timeoutMs: 10_000,
+        onAuthorizeUrl: (authorizeUrl) => {
+          const authz = new URL(authorizeUrl);
+          const redirect = new URL(authz.searchParams.get("redirect_uri")!);
+          const state = authz.searchParams.get("state")!;
+          const port = Number(redirect.port);
+
+          // Simulate a browser preconnect / idle keep-alive socket held open
+          idleSocket = createConnection({ host: "127.0.0.1", port });
+          idleSocket.on("error", () => {});
+
+          responseDone = new Promise<void>((resolve) => {
+            clientSocket = createConnection(
+              { host: "127.0.0.1", port },
+              () => {
+                clientSocket!.write(
+                  `GET ${redirect.pathname}?code=ka-code&state=${state} HTTP/1.1\r\n` +
+                    `Host: 127.0.0.1:${port}\r\n` +
+                    `Connection: keep-alive\r\n\r\n`,
+                );
+              },
+            );
+            clientSocket.on("data", (chunk) => {
+              rawResponse += chunk.toString("utf8");
+            });
+            clientSocket.once("close", () => resolve());
+            clientSocket.once("error", () => resolve());
+          });
+        },
+      });
+      const elapsed = Date.now() - start;
+      if (responseDone) {
+        await Promise.race([
+          responseDone,
+          new Promise<void>((resolve) => setTimeout(resolve, 1000)),
+        ]);
+      }
+
+      expect(res.projectCount).toBe(1);
+      expect(elapsed).toBeLessThan(3000);
+      expect(rawResponse.toLowerCase()).toContain("connection: close");
+      expect(rawResponse).toContain("Engram CLI authenticated");
+    } finally {
+      if (clientSocket) {
+        (clientSocket as Socket).destroy();
+      }
+      if (idleSocket) {
+        (idleSocket as Socket).destroy();
+      }
+    }
   });
 });

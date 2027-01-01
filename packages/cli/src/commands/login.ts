@@ -159,7 +159,10 @@ export async function runLogin(opts: LoginOptions): Promise<LoginResult> {
   const server = createServer((req, res) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
     if (reqUrl.pathname !== "/callback") {
-      res.writeHead(404, { "content-type": "text/plain" });
+      res.writeHead(404, {
+        "content-type": "text/plain",
+        connection: "close",
+      });
       res.end("Not found");
       return;
     }
@@ -167,29 +170,45 @@ export async function runLogin(opts: LoginOptions): Promise<LoginResult> {
     const err = reqUrl.searchParams.get("error");
     if (err) {
       const desc = reqUrl.searchParams.get("error_description") ?? err;
-      res.writeHead(400, { "content-type": "text/html; charset=utf-8" });
-      res.end(callbackHtml("Authentication failed", desc));
-      rejectCode(new Error(`OAuth authorization failed: ${desc}`));
+      res.writeHead(400, {
+        "content-type": "text/html; charset=utf-8",
+        connection: "close",
+      });
+      res.end(callbackHtml("Authentication failed", desc), () => {
+        rejectCode(new Error(`OAuth authorization failed: ${desc}`));
+      });
       return;
     }
 
     const returnedState = reqUrl.searchParams.get("state");
     const code = reqUrl.searchParams.get("code");
     if (!code || returnedState !== state) {
-      res.writeHead(400, { "content-type": "text/html; charset=utf-8" });
-      res.end(callbackHtml("Invalid callback", "Missing code or mismatched OAuth state."));
-      rejectCode(new Error("OAuth callback missing code or state mismatch"));
+      res.writeHead(400, {
+        "content-type": "text/html; charset=utf-8",
+        connection: "close",
+      });
+      res.end(
+        callbackHtml("Invalid callback", "Missing code or mismatched OAuth state."),
+        () => {
+          rejectCode(new Error("OAuth callback missing code or state mismatch"));
+        },
+      );
       return;
     }
 
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      connection: "close",
+    });
     res.end(
       callbackHtml(
         "Engram CLI authenticated",
         "You can close this browser tab and return to your terminal.",
       ),
+      () => {
+        resolveCode(code);
+      },
     );
-    resolveCode(code);
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -323,6 +342,7 @@ export async function runLogin(opts: LoginOptions): Promise<LoginResult> {
     clearTimeout(timer);
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
+      server.closeAllConnections?.();
     });
   }
 }
