@@ -53,6 +53,28 @@ export function formatReportMarkdown(report: BenchmarkReport): string {
   for (const t of report.tiers) {
     lines.push(formatTierMarkdown(t));
   }
+  if (report.trust) {
+    lines.push("## Trustworthy retrieval (v0.4.0)");
+    lines.push("");
+    const cd = report.trust.changed_decision;
+    lines.push(
+      `- Changed-decision top-1: before **${cd.before_top1.toFixed(2)}** → after **${cd.after_top1.toFixed(2)}** (superseded excluded default=${cd.superseded_excluded_default}; include_superseded down-weighted=${cd.include_superseded_downweighted})`,
+    );
+    const p = report.trust.poisoning;
+    lines.push(
+      `- Poisoning: fenced **${p.fenced_after}/${p.cases}**; fence-escape neutralized **${p.fence_escape_neutralized}/${p.cases}**`,
+    );
+    lines.push("");
+    lines.push("| Tier | Brief tokens (no labels) | Brief tokens (with labels) | Δ |");
+    lines.push("| --- | ---: | ---: | ---: |");
+    for (const d of report.trust.brief_token_delta) {
+      const sign = d.delta_pct > 0 ? "+" : "";
+      lines.push(
+        `| ${d.tier} | ${d.before_tokens} | ${d.after_tokens} | ${sign}${d.delta_pct}% |`,
+      );
+    }
+    lines.push("");
+  }
   if (report.notes.length) {
     lines.push("## Notes");
     lines.push("");

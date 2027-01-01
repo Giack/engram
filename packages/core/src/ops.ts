@@ -49,12 +49,20 @@ import {
 } from "./schemas.js";
 import { withTenantTx } from "./tenant.js";
 import {
+  SUPERSEDED_RANK_WEIGHT,
+  formatResultMeta,
+  formatSupersededByLabel,
+  renderMemoryBody,
+  type SupersedesRef,
+} from "./trust.js";
+import {
   EngramError,
   ProjectArchivedError,
   isRlsViolation,
   type AuthContext,
   type EmbeddingsMode,
   type Memory,
+  type MemoryOrigin,
   type MemoryType,
   type Project,
   type SecretScanMode,
@@ -101,6 +109,11 @@ export interface MemoryOpsDeps {
 }
 
 export function mapMemory(row: Record<string, unknown>): Memory {
+  const originRaw = row.origin;
+  const origin: MemoryOrigin =
+    originRaw === "user_stated" || originRaw === "external_unverified"
+      ? originRaw
+      : "agent";
   return {
     id: String(row.id),
     scope: row.scope as Memory["scope"],
@@ -114,6 +127,7 @@ export function mapMemory(row: Record<string, unknown>): Memory {
     status: row.status as Memory["status"],
     superseded_by: (row.superseded_by as string | null) ?? null,
     source_agent: String(row.source_agent),
+    origin,
     content_hash: String(row.content_hash),
     pinned: Boolean(row.pinned),
     memory_type: (row.memory_type as MemoryType | null) ?? null,
@@ -126,6 +140,42 @@ export function mapMemory(row: Record<string, unknown>): Memory {
     created_at: new Date(row.created_at as string | Date),
     updated_at: new Date(row.updated_at as string | Date),
   };
+}
+
+/**
+ * Reverse-lookup predecessors via `superseded_by` (no `supersedes_id` column).
+ * When multiple old rows point at the same successor, keep the newest.
+ */
+async function loadSupersedesBySuccessorIds(
+  client: PoolClient,
+  successorIds: string[],
+): Promise<Map<string, SupersedesRef>> {
+  const out = new Map<string, SupersedesRef>();
+  if (successorIds.length === 0) return out;
+  const res = await client.query<{
+    id: string;
+    title: string;
+    updated_at: Date | string;
+    superseded_by: string;
+  }>(
+    `
+    SELECT id, title, updated_at, superseded_by
+    FROM memories
+    WHERE superseded_by = ANY($1::uuid[])
+    ORDER BY updated_at DESC
+    `,
+    [successorIds],
+  );
+  for (const row of res.rows) {
+    const successorId = String(row.superseded_by);
+    if (out.has(successorId)) continue;
+    out.set(successorId, {
+      id: String(row.id),
+      title: String(row.title),
+      updated_at: new Date(row.updated_at),
+    });
+  }
+  return out;
 }
 
 let embeddingColumnCache: boolean | null = null;
@@ -824,6 +874,16 @@ export async function getBrief(
       }
     }
 
+    const candidateIds = [
+      ...projectMemories.map((m) => m.id),
+      ...relevantWs.map((m) => m.id),
+      ...relevantUser.map((m) => m.id),
+    ];
+    const supersedesById = await loadSupersedesBySuccessorIds(
+      client,
+      candidateIds,
+    );
+
     const brief = packBriefWithQuotas(
       { id: project.id, slug: project.slug, name: project.name },
       rankProjectCandidates(projectMemories),
@@ -831,6 +891,7 @@ export async function getBrief(
       rankLessonCandidates(relevantUser, { relevanceTags, relevanceScores }),
       input.max_tokens,
       0,
+      supersedesById,
     );
 
     const includedLessonIds = new Set(
@@ -866,6 +927,13 @@ export interface SearchHit {
   project_id: string | null;
   memory_type: MemoryType | null;
   expires_at: Date | null;
+  source_agent: string;
+  origin: MemoryOrigin;
+  updated_at: Date;
+  status: Memory["status"];
+  superseded_by: string | null;
+  /** Present when this active item replaced an older version. */
+  supersedes?: SupersedesRef | null;
 }
 
 /** Public memory shape returned by memory_get (active rows only). */
@@ -881,6 +949,10 @@ export interface MemoryGetItem {
   memory_type: MemoryType | null;
   expires_at: Date | null;
   updated_at: Date;
+  source_agent: string;
+  origin: MemoryOrigin;
+  /** Present when this active item replaced an older version. */
+  supersedes?: SupersedesRef | null;
 }
 
 /**
@@ -901,7 +973,7 @@ export async function getMemoriesByIds(
     const res = await client.query(
       `
       SELECT id, scope, title, content, tags, logical_key, project_id,
-             pinned, memory_type, expires_at, updated_at
+             pinned, memory_type, expires_at, updated_at, source_agent, origin
       FROM memories
       WHERE id = ANY($1::uuid[])
         AND status = 'active'
@@ -926,8 +998,14 @@ export async function getMemoriesByIds(
         continue;
       }
 
-      byId.set(String(r.id), {
-        id: String(r.id),
+      const id = String(r.id);
+      const originRaw = r.origin;
+      const origin: MemoryOrigin =
+        originRaw === "user_stated" || originRaw === "external_unverified"
+          ? originRaw
+          : "agent";
+      byId.set(id, {
+        id,
         scope,
         title: String(r.title),
         content: String(r.content),
@@ -940,7 +1018,17 @@ export async function getMemoriesByIds(
           ? new Date(r.expires_at as string | Date)
           : null,
         updated_at: new Date(r.updated_at as string | Date),
+        source_agent: String(r.source_agent),
+        origin,
       });
+    }
+
+    const supersedesById = await loadSupersedesBySuccessorIds(
+      client,
+      Array.from(byId.keys()),
+    );
+    for (const item of byId.values()) {
+      item.supersedes = supersedesById.get(item.id) ?? null;
     }
 
     const memories = input.ids
@@ -960,10 +1048,17 @@ export function formatMemoriesMarkdown(memories: MemoryGetItem[]): string {
   const lines: string[] = [`memories=${memories.length}`, ""];
   for (const m of memories) {
     const key = m.logical_key ?? m.scope;
-    const tags = m.tags.length > 0 ? ` (${m.tags.join(", ")})` : "";
-    lines.push(`### [${m.id}] ${key}: ${m.title}${tags}`);
+    const meta = formatResultMeta({
+      sourceAgent: m.source_agent,
+      updatedAt: m.updated_at,
+      origin: m.origin,
+      supersedes: m.supersedes,
+    });
+    lines.push(`### [${m.id}] ${key}: ${m.title} · ${meta}`);
     lines.push("");
-    lines.push(m.content);
+    lines.push(
+      renderMemoryBody({ id: m.id, content: m.content, origin: m.origin }),
+    );
     lines.push("");
   }
   return lines.join("\n").trimEnd() + "\n";
@@ -1013,8 +1108,11 @@ export async function searchMemories(
     }
 
     const params: unknown[] = [input.query, scopes];
+    const statusFilter = input.include_superseded
+      ? `status IN ('active', 'superseded')`
+      : `status = 'active'`;
     const baseFilters: string[] = [
-      `status = 'active'`,
+      statusFilter,
       `scope = ANY($2::text[])`,
     ];
 
@@ -1046,27 +1144,61 @@ export async function searchMemories(
 
     const whereBase = baseFilters.join(" AND ");
     const decayExpr = recencyDecaySql("m");
+    const statusWeightExpr = `(CASE WHEN m.status = 'superseded' THEN ${SUPERSEDED_RANK_WEIGHT} ELSE 1.0 END)`;
     const orQuery = buildOrTsQuery(input.query);
     params.push(orQuery);
     const orParam = params.length;
     params.push(orQuery !== null);
     const useOrParam = params.length;
 
-    const mapHits = (rows: Record<string, unknown>[]): SearchHit[] =>
-      rows.map((r) => ({
-        id: String(r.id),
-        scope: r.scope as Memory["scope"],
-        title: String(r.title),
-        content: String(r.content),
-        tags: (r.tags as string[]) ?? [],
-        score: Number(r.score),
-        logical_key: (r.logical_key as string | null) ?? null,
-        project_id: (r.project_id as string | null) ?? null,
-        memory_type: (r.memory_type as MemoryType | null) ?? null,
-        expires_at: r.expires_at
-          ? new Date(r.expires_at as string | Date)
-          : null,
-      }));
+    const mapHits = async (
+      rows: Record<string, unknown>[],
+    ): Promise<SearchHit[]> => {
+      const hits: SearchHit[] = rows.map((r) => {
+        const originRaw = r.origin;
+        const origin: MemoryOrigin =
+          originRaw === "user_stated" || originRaw === "external_unverified"
+            ? originRaw
+            : "agent";
+        const status = (r.status as Memory["status"]) ?? "active";
+        const id = String(r.id);
+        const rawContent = String(r.content);
+        const supersededBy = (r.superseded_by as string | null) ?? null;
+        const baseTitle = String(r.title);
+        const title =
+          status === "superseded" && supersededBy
+            ? `${baseTitle} ${formatSupersededByLabel(supersededBy)}`
+            : baseTitle;
+        return {
+          id,
+          scope: r.scope as Memory["scope"],
+          title,
+          content: renderMemoryBody({ id, content: rawContent, origin }),
+          tags: (r.tags as string[]) ?? [],
+          score: Number(r.score),
+          logical_key: (r.logical_key as string | null) ?? null,
+          project_id: (r.project_id as string | null) ?? null,
+          memory_type: (r.memory_type as MemoryType | null) ?? null,
+          expires_at: r.expires_at
+            ? new Date(r.expires_at as string | Date)
+            : null,
+          source_agent: String(r.source_agent),
+          origin,
+          updated_at: new Date(r.updated_at as string | Date),
+          status,
+          superseded_by: supersededBy,
+        };
+      });
+
+      const supersedesById = await loadSupersedesBySuccessorIds(
+        client,
+        hits.filter((h) => h.status === "active").map((h) => h.id),
+      );
+      for (const hit of hits) {
+        hit.supersedes = supersedesById.get(hit.id) ?? null;
+      }
+      return hits;
+    };
 
     const provider = deps?.embeddings;
     if (queryVec && provider) {
@@ -1087,7 +1219,8 @@ export async function searchMemories(
         WITH base AS (
           SELECT id, scope, title, content, tags, logical_key, project_id,
                  memory_type, expires_at, tsv, embedding, embedding_model,
-                 updated_at, last_hit_at
+                 updated_at, last_hit_at, source_agent, origin, status,
+                 superseded_by
           FROM memories
           WHERE ${whereBase}
         ),
@@ -1147,8 +1280,9 @@ export async function searchMemories(
         )
         SELECT
           m.id, m.scope, m.title, m.content, m.tags, m.logical_key, m.project_id,
-          m.memory_type, m.expires_at,
-          (fused.raw_score * ${decayExpr}) AS score
+          m.memory_type, m.expires_at, m.source_agent, m.origin, m.status,
+          m.superseded_by, m.updated_at,
+          (fused.raw_score * ${decayExpr} * ${statusWeightExpr}) AS score
         FROM fused
         JOIN memories m ON m.id = fused.id
         ORDER BY score DESC, m.updated_at DESC
@@ -1158,7 +1292,7 @@ export async function searchMemories(
       );
 
       await meterRead(client, auth.workspaceId, 0);
-      return { hits: mapHits(res.rows as Record<string, unknown>[]) };
+      return { hits: await mapHits(res.rows as Record<string, unknown>[]) };
     }
 
     // FTS-only path (embeddings_mode=none, no provider, or no halfvec column).
@@ -1169,7 +1303,8 @@ export async function searchMemories(
       WITH base AS (
         SELECT
           id, scope, title, content, tags, logical_key, project_id,
-          memory_type, expires_at, updated_at, last_hit_at, tsv
+          memory_type, expires_at, updated_at, last_hit_at, tsv,
+          source_agent, origin, status, superseded_by
         FROM memories
         WHERE ${whereBase}
       ),
@@ -1177,6 +1312,7 @@ export async function searchMemories(
         SELECT
           id, scope, title, content, tags, logical_key, project_id,
           memory_type, expires_at, updated_at, last_hit_at,
+          source_agent, origin, status, superseded_by,
           row_number() OVER (
             ORDER BY ts_rank_cd(tsv, websearch_to_tsquery('simple', $1)) DESC,
                      updated_at DESC
@@ -1188,6 +1324,7 @@ export async function searchMemories(
         SELECT
           id, scope, title, content, tags, logical_key, project_id,
           memory_type, expires_at, updated_at, last_hit_at,
+          source_agent, origin, status, superseded_by,
           row_number() OVER (
             ORDER BY ts_rank_cd(tsv, to_tsquery('simple', $${orParam})) DESC,
                      updated_at DESC
@@ -1206,8 +1343,9 @@ export async function searchMemories(
       )
       SELECT
         m.id, m.scope, m.title, m.content, m.tags, m.logical_key, m.project_id,
-        m.memory_type, m.expires_at,
-        ((1.0 / (60 + m.rank_fts)) * ${decayExpr}) AS score
+        m.memory_type, m.expires_at, m.source_agent, m.origin, m.status,
+        m.superseded_by, m.updated_at,
+        ((1.0 / (60 + m.rank_fts)) * ${decayExpr} * ${statusWeightExpr}) AS score
       FROM ranked m
       ORDER BY score DESC, m.updated_at DESC
       LIMIT $${limitParam}
@@ -1216,7 +1354,7 @@ export async function searchMemories(
     );
 
     await meterRead(client, auth.workspaceId, 0);
-    return { hits: mapHits(res.rows as Record<string, unknown>[]) };
+    return { hits: await mapHits(res.rows as Record<string, unknown>[]) };
   });
 }
 
@@ -1485,11 +1623,14 @@ export async function upsertContext(
           ? null
           : mem.expires_at;
 
+      const nextOrigin = input.origin ?? mem.origin;
+
       if (
         !isExpired &&
         mem.content_hash === hash &&
         mem.title === guarded.title &&
         mem.memory_type === nextMemoryType &&
+        mem.origin === nextOrigin &&
         sameDate(mem.expires_at, nextExpiresAt)
       ) {
         await meterWrite(client, auth.workspaceId);
@@ -1530,6 +1671,7 @@ export async function upsertContext(
           content_hash = $6,
           memory_type = $7,
           expires_at = $8,
+          origin = $9,
           updated_at = now()
         WHERE id = $1
         RETURNING *
@@ -1543,6 +1685,7 @@ export async function upsertContext(
           hash,
           nextMemoryType,
           nextExpiresAt,
+          nextOrigin,
         ],
       );
       const memory = mapMemory(updated.rows[0] as Record<string, unknown>);
@@ -1612,9 +1755,9 @@ export async function upsertContext(
         INSERT INTO memories (
           scope, workspace_id, project_id, owner_user_id, logical_key,
           title, content, tags, source_agent, content_hash,
-          memory_type, expires_at
+          memory_type, expires_at, origin
         ) VALUES (
-          'project', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+          'project', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
         )
         RETURNING *
         `,
@@ -1630,6 +1773,7 @@ export async function upsertContext(
           hash,
           input.memory_type ?? null,
           expiresResolved.provided ? expiresResolved.value : null,
+          input.origin,
         ],
       );
       const memory = mapMemory(inserted.rows[0] as Record<string, unknown>);
@@ -1850,9 +1994,9 @@ async function insertLesson(
               INSERT INTO memories (
                 scope, workspace_id, project_id, owner_user_id,
                 title, content, tags, source_agent, content_hash, pinned,
-                memory_type, expires_at
+                memory_type, expires_at, origin
               ) VALUES (
-                'workspace', $1, NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10
+                'workspace', $1, NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
               )
               RETURNING *
               `,
@@ -1867,6 +2011,7 @@ async function insertLesson(
                 input.pinned,
                 input.memory_type ?? null,
                 nextExpiresAt,
+                input.origin,
               ],
             )
           : await client.query(
@@ -1874,9 +2019,9 @@ async function insertLesson(
               INSERT INTO memories (
                 scope, workspace_id, project_id, owner_user_id,
                 title, content, tags, source_agent, content_hash, pinned,
-                memory_type, expires_at
+                memory_type, expires_at, origin
               ) VALUES (
-                'user', NULL, NULL, $1, $2, $3, $4, $5, $6, $7, $8, $9
+                'user', NULL, NULL, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
               )
               RETURNING *
               `,
@@ -1890,6 +2035,7 @@ async function insertLesson(
                 input.pinned,
                 input.memory_type ?? null,
                 nextExpiresAt,
+                input.origin,
               ],
             );
 

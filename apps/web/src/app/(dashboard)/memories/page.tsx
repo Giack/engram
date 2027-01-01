@@ -84,6 +84,8 @@ type MemoryType =
   | "handoff"
   | "note";
 
+type MemoryOrigin = "agent" | "user_stated" | "external_unverified";
+
 interface MemoryRow {
   id: string;
   scope: "project" | "workspace" | "user";
@@ -93,6 +95,7 @@ interface MemoryRow {
   logical_key: string | null;
   pinned: boolean;
   memory_type: MemoryType | null;
+  origin: MemoryOrigin;
   expires_at: string | null;
   status: string;
   project_slug: string | null;
@@ -108,6 +111,27 @@ const MEMORY_TYPES: MemoryType[] = [
   "handoff",
   "note",
 ];
+
+const MEMORY_ORIGINS: MemoryOrigin[] = [
+  "agent",
+  "user_stated",
+  "external_unverified",
+];
+
+function originBadgeLabel(origin: MemoryOrigin): string {
+  switch (origin) {
+    case "agent":
+      return "agent";
+    case "user_stated":
+      return "user";
+    case "external_unverified":
+      return "untrusted";
+    default: {
+      const _exhaustive: never = origin;
+      return _exhaustive;
+    }
+  }
+}
 
 const TTL_OPTIONS: { value: string; label: string; seconds?: number }[] = [
   { value: "never", label: "Never expires" },
@@ -241,6 +265,7 @@ export default function MemoriesPage(): React.ReactElement {
   const [editTags, setEditTags] = useState("");
   const [editPinned, setEditPinned] = useState(false);
   const [editType, setEditType] = useState<string>(NO_TYPE);
+  const [editOrigin, setEditOrigin] = useState<MemoryOrigin>("agent");
   const [editExpiresAt, setEditExpiresAt] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
 
@@ -267,6 +292,7 @@ export default function MemoriesPage(): React.ReactElement {
   const [lessonTags, setLessonTags] = useState("");
   const [lessonPinned, setLessonPinned] = useState(false);
   const [lessonType, setLessonType] = useState<string>(NO_TYPE);
+  const [lessonOrigin, setLessonOrigin] = useState<MemoryOrigin>("agent");
   const [lessonTtl, setLessonTtl] = useState<string>("never");
 
   const [ctxProject, setCtxProject] = useState("");
@@ -275,6 +301,7 @@ export default function MemoriesPage(): React.ReactElement {
   const [ctxContent, setCtxContent] = useState("");
   const [ctxTags, setCtxTags] = useState("");
   const [ctxType, setCtxType] = useState<string>(NO_TYPE);
+  const [ctxOrigin, setCtxOrigin] = useState<MemoryOrigin>("agent");
   const [ctxTtl, setCtxTtl] = useState<string>("never");
 
   // Debounce search and tags
@@ -376,6 +403,7 @@ export default function MemoriesPage(): React.ReactElement {
     setEditTags(memory.tags.join(", "));
     setEditPinned(memory.pinned);
     setEditType(memory.memory_type ?? NO_TYPE);
+    setEditOrigin(memory.origin ?? "agent");
     setEditExpiresAt(toDatetimeLocalValue(memory.expires_at));
     setRevisions([]);
     setSelectedRevisionId(null);
@@ -563,6 +591,7 @@ export default function MemoriesPage(): React.ReactElement {
           content: lessonContent.trim(),
           tags,
           source_agent: "dashboard",
+          origin: lessonOrigin,
           pinned: lessonPinned,
           ...(lessonType !== NO_TYPE ? { memory_type: lessonType } : {}),
           ...(ttlSeconds ? { ttl_seconds: ttlSeconds } : {}),
@@ -593,6 +622,7 @@ export default function MemoriesPage(): React.ReactElement {
       setLessonTags("");
       setLessonPinned(false);
       setLessonType(NO_TYPE);
+      setLessonOrigin("agent");
       setLessonTtl("never");
       setCreateOpen(false);
       setOffset(0);
@@ -624,6 +654,7 @@ export default function MemoriesPage(): React.ReactElement {
           content: ctxContent.trim(),
           tags: parseTags(ctxTags),
           source_agent: "dashboard",
+          origin: ctxOrigin,
           ...(ctxType !== NO_TYPE ? { memory_type: ctxType } : {}),
           ...(ttlSeconds ? { ttl_seconds: ttlSeconds } : {}),
         }),
@@ -647,6 +678,7 @@ export default function MemoriesPage(): React.ReactElement {
       setCtxContent("");
       setCtxTags("");
       setCtxType(NO_TYPE);
+      setCtxOrigin("agent");
       setCtxTtl("never");
       setCreateOpen(false);
       setOffset(0);
@@ -678,6 +710,7 @@ export default function MemoriesPage(): React.ReactElement {
           tags,
           pinned: editPinned,
           memory_type: nextMemoryType,
+          origin: editOrigin,
           expires_at: nextExpiresAt,
         }),
       });
@@ -708,6 +741,10 @@ export default function MemoriesPage(): React.ReactElement {
                 data.memory?.memory_type !== undefined
                   ? (data.memory.memory_type as MemoryType | null)
                   : nextMemoryType,
+              origin:
+                data.memory?.origin !== undefined
+                  ? (data.memory.origin as MemoryOrigin)
+                  : editOrigin,
               expires_at:
                 data.memory?.expires_at !== undefined
                   ? data.memory.expires_at
@@ -717,7 +754,7 @@ export default function MemoriesPage(): React.ReactElement {
               updated_at: data.memory?.updated_at
                 ? String(data.memory.updated_at)
                 : new Date().toISOString(),
-            }
+              }
           : null,
       );
       setSheetMode("view");
@@ -1057,6 +1094,18 @@ export default function MemoriesPage(): React.ReactElement {
                             {m.memory_type}
                           </Badge>
                         ) : null}
+                        {m.origin && m.origin !== "agent" ? (
+                          <Badge
+                            variant="outline"
+                            className={
+                              m.origin === "external_unverified"
+                                ? "mt-1 border-amber-500/30 text-[10px] text-amber-600 dark:text-amber-400"
+                                : "mt-1 font-mono text-[10px] text-muted-foreground"
+                            }
+                          >
+                            {originBadgeLabel(m.origin)}
+                          </Badge>
+                        ) : null}
                         {m.expires_at ? (() => {
                           const exp = formatExpiry(m.expires_at);
                           return (
@@ -1219,6 +1268,16 @@ export default function MemoriesPage(): React.ReactElement {
               <SheetHeader className="space-y-2 border-b pb-4">
                 <div className="flex flex-wrap items-center gap-1.5 pr-8">
                   <Badge variant="secondary">{selected.scope}</Badge>
+                  <Badge
+                    variant="outline"
+                    className={
+                      selected.origin === "external_unverified"
+                        ? "border-amber-500/40 text-amber-700 dark:text-amber-400"
+                        : "font-mono text-xs"
+                    }
+                  >
+                    {originBadgeLabel(selected.origin ?? "agent")}
+                  </Badge>
                   {selected.project_slug ? (
                     <Badge variant="outline" className="font-mono text-xs">
                       {selected.project_slug}
@@ -1370,6 +1429,12 @@ export default function MemoriesPage(): React.ReactElement {
                       <div className="text-muted-foreground">Type</div>
                       <div className="mt-0.5 font-mono font-medium">
                         {selected.memory_type ?? "—"}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-muted-foreground">Origin</div>
+                      <div className="mt-0.5 font-mono font-medium">
+                        {selected.origin ?? "agent"}
                       </div>
                     </div>
                     <div>
@@ -1536,6 +1601,26 @@ export default function MemoriesPage(): React.ReactElement {
                           {MEMORY_TYPES.map((t) => (
                             <SelectItem key={t} value={t}>
                               {t}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="edit-origin">Origin</Label>
+                      <Select
+                        value={editOrigin}
+                        onValueChange={(v) => {
+                          if (v !== null) setEditOrigin(v as MemoryOrigin);
+                        }}
+                      >
+                        <SelectTrigger id="edit-origin" className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {MEMORY_ORIGINS.map((o) => (
+                            <SelectItem key={o} value={o}>
+                              {o}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -1772,6 +1857,26 @@ export default function MemoriesPage(): React.ReactElement {
                     </Select>
                   </div>
                   <div className="space-y-1.5">
+                    <Label htmlFor="lesson-origin">Origin</Label>
+                    <Select
+                      value={lessonOrigin}
+                      onValueChange={(v) => {
+                        if (v !== null) setLessonOrigin(v as MemoryOrigin);
+                      }}
+                    >
+                      <SelectTrigger id="lesson-origin" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {MEMORY_ORIGINS.map((o) => (
+                          <SelectItem key={o} value={o}>
+                            {o}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
                     <Label htmlFor="lesson-ttl">Expiration</Label>
                     <Select
                       value={lessonTtl}
@@ -1913,6 +2018,26 @@ export default function MemoriesPage(): React.ReactElement {
                         {MEMORY_TYPES.map((t) => (
                           <SelectItem key={t} value={t}>
                             {t}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ctx-origin">Origin</Label>
+                    <Select
+                      value={ctxOrigin}
+                      onValueChange={(v) => {
+                        if (v !== null) setCtxOrigin(v as MemoryOrigin);
+                      }}
+                    >
+                      <SelectTrigger id="ctx-origin" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {MEMORY_ORIGINS.map((o) => (
+                          <SelectItem key={o} value={o}>
+                            {o}
                           </SelectItem>
                         ))}
                       </SelectContent>
