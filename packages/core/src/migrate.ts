@@ -37,7 +37,21 @@ export function listMigrationFiles(migrationsDir: string): string[] {
 }
 
 function isDbPool(client: MigrateClient): client is DbPool {
-  return typeof (client as DbPool).connect === "function";
+  if (typeof (client as DbPool).connect !== "function") return false;
+  if (typeof (client as DbClient).release === "function") return false;
+  // Already-connected pg.Client instances also expose connect(); exclude them
+  // so applyMigrations does not call client.connect() a second time.
+  const maybePgClient = client as {
+    _connected?: boolean;
+    _connecting?: boolean;
+  };
+  if (
+    typeof maybePgClient._connected === "boolean" ||
+    typeof maybePgClient._connecting === "boolean"
+  ) {
+    return false;
+  }
+  return true;
 }
 
 async function runExecOrQuery(client: DbQueryable, sql: string): Promise<void> {
