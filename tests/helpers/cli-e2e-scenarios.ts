@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -343,6 +344,16 @@ export async function runFakeProjectsCliE2e(opts: CliE2eOptions): Promise<void> 
     assert.equal(initRes.status, 0, `init failed: ${initRes.stdout}\n${initRes.stderr}`);
     assert.ok(existsSync(join(alphaDir, ".mcp.json")));
     assert.ok(existsSync(join(alphaDir, ".cursor/mcp.json")));
+    assert.ok(existsSync(join(alphaDir, ".vscode/mcp.json")));
+    assert.ok(existsSync(join(alphaDir, ".gemini/settings.json")));
+    assert.ok(
+      initRes.stdout.includes("codex mcp add engram"),
+      `Expected codex snippet in init stdout, got:\n${initRes.stdout}`,
+    );
+    assert.ok(
+      initRes.stdout.includes("Windsurf"),
+      `Expected Windsurf snippet in init stdout, got:\n${initRes.stdout}`,
+    );
 
     const importRes = runCli(
       opts.cliBin,
@@ -441,6 +452,19 @@ export async function runFakeProjectsCliE2e(opts: CliE2eOptions): Promise<void> 
     );
     assert.ok(existsSync(join(alphaDir, ".claude/settings.json")));
     assert.ok(existsSync(join(alphaDir, ".cursor/rules/engram-memory.mdc")));
+    for (const rel of [
+      "AGENTS.md",
+      "GEMINI.md",
+      ".github/copilot-instructions.md",
+      ".windsurf/rules/engram-memory.md",
+    ]) {
+      const full = join(alphaDir, rel);
+      assert.ok(existsSync(full), `Expected managed hook file: ${rel}`);
+      assert.ok(
+        readFileSync(full, "utf8").includes("engram-managed-hook"),
+        `Expected engram-managed-hook marker in ${rel}`,
+      );
+    }
     const postCommitPath = join(alphaDir, ".git/hooks/post-commit");
     assert.ok(existsSync(postCommitPath));
     assert.ok((statSync(postCommitPath).mode & 0o111) !== 0, "post-commit hook must be executable");
@@ -487,6 +511,84 @@ export async function runFakeProjectsCliE2e(opts: CliE2eOptions): Promise<void> 
     assert.ok(
       afterCompact.stdout.includes("handoff/latest"),
       `Expected handoff/latest after pre-compact, got:\n${afterCompact.stdout}`,
+    );
+
+    // 5b. PATH binary detection (global `engram` skips `npx`)
+    log("e2e: testing PATH binary detection (direct engram invocation)...");
+    const fakeBinDir = join(root, "fake-bin");
+    mkdirSync(fakeBinDir, { recursive: true });
+    const fakeEngram = join(
+      fakeBinDir,
+      process.platform === "win32" ? "engram.exe" : "engram",
+    );
+    writeFileSync(fakeEngram, "#!/bin/sh\nexit 0\n", "utf8");
+    if (process.platform !== "win32") {
+      chmodSync(fakeEngram, 0o755);
+    }
+    const sep = process.platform === "win32" ? ";" : ":";
+    const envWithBin = {
+      ...cliEnv,
+      PATH: `${fakeBinDir}${sep}${process.env["PATH"] ?? ""}`,
+    };
+
+    const betaInit = runCli(
+      opts.cliBin,
+      ["init", "--client", "claude,codex", "--data-dir", localDb],
+      { cwd: betaDir, env: envWithBin },
+    );
+    assert.equal(betaInit.status, 0, `beta init failed: ${betaInit.stdout}\n${betaInit.stderr}`);
+    const betaMcp = JSON.parse(readFileSync(join(betaDir, ".mcp.json"), "utf8")) as {
+      mcpServers: { engram: { command: string; args: string[] } };
+    };
+    assert.equal(betaMcp.mcpServers.engram.command, "engram");
+    assert.equal(betaMcp.mcpServers.engram.args[0], "mcp");
+    assert.ok(
+      betaInit.stdout.includes("codex mcp add engram -- engram mcp"),
+      `Expected direct engram codex snippet, got:\n${betaInit.stdout}`,
+    );
+
+    const betaHooksInstall = runCli(
+      opts.cliBin,
+      [
+        "hooks",
+        "install",
+        "--target",
+        "claude,git",
+        "--url",
+        opts.mcpUrl,
+        "--project",
+        "beta-web",
+      ],
+      { cwd: betaDir, env: envWithBin },
+    );
+    assert.equal(
+      betaHooksInstall.status,
+      0,
+      `beta hooks install failed: ${betaHooksInstall.stdout}\n${betaHooksInstall.stderr}`,
+    );
+    const betaClaude = readFileSync(join(betaDir, ".claude/settings.json"), "utf8");
+    assert.ok(betaClaude.includes("engram hook session-start"));
+    assert.ok(betaClaude.includes("engram hook pre-compact"));
+    assert.ok(!betaClaude.includes("npx -y @engram-team/cli"));
+    const betaGitHook = readFileSync(join(betaDir, ".git/hooks/post-commit"), "utf8");
+    assert.ok(betaGitHook.includes("engram hook post-commit"));
+    assert.ok(!betaGitHook.includes("npx -y @engram-team/cli"));
+
+    const betaHooksUninstall = runCli(
+      opts.cliBin,
+      ["hooks", "uninstall", "--target", "claude,git"],
+      { cwd: betaDir, env: envWithBin },
+    );
+    assert.equal(
+      betaHooksUninstall.status,
+      0,
+      `beta hooks uninstall failed: ${betaHooksUninstall.stdout}\n${betaHooksUninstall.stderr}`,
+    );
+    assert.ok(
+      !readFileSync(join(betaDir, ".claude/settings.json"), "utf8").includes("engram hook"),
+    );
+    assert.ok(
+      !readFileSync(join(betaDir, ".git/hooks/post-commit"), "utf8").includes("engram-post-commit"),
     );
 
     // 6. Real git commit touching code_refs → post-commit & check-drift detect drift
