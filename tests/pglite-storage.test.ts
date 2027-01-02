@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
   applyMigrations,
+  listMigrationFiles,
   memoryOps,
   withTenantTx,
 } from "@engram/core";
-import { openLocalStorage } from "@engram-team/cli";
+import { PgliteDbPool, openLocalStorage } from "@engram-team/cli";
 
 const MIGRATIONS_DIR = resolve(process.cwd(), "db/migrations");
 
@@ -24,6 +26,31 @@ describe("PGLite local storage adapter", () => {
       expect(rerun.skipped.length).toBeGreaterThanOrEqual(8);
     } finally {
       await local.close();
+    }
+  });
+
+  it("applies in-memory embedded migrations without reading migrationsDir", async () => {
+    const migrations = listMigrationFiles(MIGRATIONS_DIR).map((id) => ({
+      id,
+      sql: readFileSync(join(MIGRATIONS_DIR, id), "utf8"),
+    }));
+    const pool = new PgliteDbPool({ dataDir: "memory://" });
+    try {
+      const first = await applyMigrations({
+        client: pool,
+        migrations,
+      });
+      expect(first.applied.length).toBe(migrations.length);
+      expect(first.skipped).toEqual([]);
+
+      const second = await applyMigrations({
+        client: pool,
+        migrations,
+      });
+      expect(second.applied).toEqual([]);
+      expect(second.skipped.length).toBe(migrations.length);
+    } finally {
+      await pool.end();
     }
   });
 

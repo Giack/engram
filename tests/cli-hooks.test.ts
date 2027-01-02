@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
   mkdirSync,
@@ -22,9 +23,11 @@ import {
   GIT_HOOK_START,
   MD_HOOK_END,
   MD_HOOK_START,
+  findEngramBinaryInPath,
   installHooks,
   openLocalStorage,
   parseHookTargets,
+  resolveCliInvocation,
   runHookPostCommit,
   runHookPreCompact,
   runHookSessionStart,
@@ -205,6 +208,89 @@ describe("native hooks installer & uninstaller", () => {
     const res = uninstallHooks({ cwd, target: "cursor" });
     expect(res.changes[0]!.action).toBe("skipped");
     expect(existsSync(rulePath)).toBe(true);
+  });
+
+  it("detects global engram binary in PATH and writes direct hook commands", () => {
+    const binDir = makeTempDir("bin");
+    const fakeBin = join(
+      binDir,
+      process.platform === "win32" ? "engram.exe" : "engram",
+    );
+    writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", "utf8");
+    if (process.platform !== "win32") {
+      chmodSync(fakeBin, 0o755);
+    }
+
+    expect(findEngramBinaryInPath(binDir)).toBe(fakeBin);
+    expect(findEngramBinaryInPath("")).toBeNull();
+
+    const withBin = resolveCliInvocation({ pathEnv: binDir, isSea: false });
+    expect(withBin).toEqual({
+      command: "engram",
+      argsPrefix: [],
+      shellPrefix: "engram",
+      mode: "binary",
+    });
+
+    const fallback = resolveCliInvocation({ pathEnv: "", isSea: false });
+    expect(fallback).toEqual({
+      command: "npx",
+      argsPrefix: ["-y", "@engram-team/cli"],
+      shellPrefix: "npx -y @engram-team/cli",
+      mode: "npx",
+    });
+
+    const seaNoPath = resolveCliInvocation({
+      pathEnv: "",
+      isSea: true,
+      execPath: "/opt/Engram Tools/engram",
+    });
+    expect(seaNoPath).toEqual({
+      command: "/opt/Engram Tools/engram",
+      argsPrefix: [],
+      shellPrefix: "'/opt/Engram Tools/engram'",
+      mode: "binary",
+    });
+
+    const cwd = makeTempDir("binary-hooks");
+    initGitRepo(cwd);
+
+    const installed = installHooks({
+      cwd,
+      target: ["claude", "git"],
+      projectSlug: "fast-hooks",
+      pathEnv: binDir,
+    });
+    expect(installed.changes.every((c) => c.action === "created")).toBe(true);
+
+    const settingsText = readFileSync(
+      join(cwd, ".claude/settings.json"),
+      "utf8",
+    );
+    expect(settingsText).toContain("engram hook session-start --project 'fast-hooks'");
+    expect(settingsText).toContain("engram hook pre-compact --project 'fast-hooks'");
+    expect(settingsText).not.toContain("npx -y @engram-team/cli");
+
+    const gitHookText = readFileSync(join(cwd, ".git/hooks/post-commit"), "utf8");
+    expect(gitHookText).toContain("engram hook post-commit --project 'fast-hooks' || true");
+    expect(gitHookText).not.toContain("npx -y @engram-team/cli");
+
+    // Re-installing (even with npx fallback) stays idempotent
+    const rerun = installHooks({
+      cwd,
+      target: ["claude", "git"],
+      projectSlug: "fast-hooks",
+      pathEnv: "",
+    });
+    expect(rerun.changes.every((c) => c.action === "unchanged")).toBe(true);
+
+    // Uninstall removes direct binary hooks cleanly
+    const removed = uninstallHooks({ cwd, target: ["claude", "git"] });
+    expect(removed.changes.every((c) => c.action === "removed")).toBe(true);
+    const afterSettings = JSON.parse(
+      readFileSync(join(cwd, ".claude/settings.json"), "utf8"),
+    ) as { hooks?: unknown };
+    expect(afterSettings.hooks).toBeUndefined();
   });
 });
 

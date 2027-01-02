@@ -8,6 +8,18 @@ import {
   type DbPool,
 } from "@engram/core";
 import { PgliteDbPool } from "./pglite.js";
+import { loadSeaMigrations } from "./sea.js";
+
+function moduleDir(): string {
+  try {
+    if (import.meta.url) {
+      return dirname(fileURLToPath(import.meta.url));
+    }
+  } catch {
+    // fallback for bundled CJS / SEA runtimes
+  }
+  return dirname(process.execPath);
+}
 
 export const LOCAL_USER_EMAIL = "local@engram.local";
 export const LOCAL_WORKSPACE_SLUG = "local";
@@ -38,7 +50,7 @@ export function defaultDataDir(): string {
 }
 
 export function defaultCliMigrationsDir(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
+  const here = moduleDir();
   const candidates = [
     resolve(here, "../migrations"), // bundled packages/cli/dist/bin.js -> packages/cli/migrations
     resolve(here, "../../migrations"), // packages/cli/src/storage -> packages/cli/migrations
@@ -56,7 +68,7 @@ export function defaultCliSkillsRoot(): string {
   const fromEnv = process.env["SKILLS_DIR"]?.trim();
   if (fromEnv) return resolve(fromEnv);
 
-  const here = dirname(fileURLToPath(import.meta.url));
+  const here = moduleDir();
   const candidates = [
     resolve(here, "../skills"), // bundled packages/cli/dist/bin.js -> packages/cli/skills
     resolve(here, "../../skills"), // packages/cli/src/storage -> packages/cli/skills
@@ -147,12 +159,14 @@ export async function openLocalStorage(
     mkdirSync(dataDir, { recursive: true });
   }
 
-  const migrationsDir = opts.migrationsDir ?? defaultCliMigrationsDir();
+  const seaMigrations = !opts.migrationsDir ? loadSeaMigrations() : null;
+  const migrationsDir =
+    !seaMigrations ? (opts.migrationsDir ?? defaultCliMigrationsDir()) : undefined;
   const pool = new PgliteDbPool({ dataDir });
   try {
     await applyMigrations({
       client: pool,
-      migrationsDir,
+      ...(seaMigrations ? { migrations: seaMigrations } : { migrationsDir }),
       log: opts.log,
     });
     const auth = await bootstrapLocalTenant(pool);

@@ -11,9 +11,16 @@ import type { DbClient, DbPool, DbQueryable } from "./db.js";
 
 export type MigrateClient = DbQueryable | DbPool | DbClient;
 
+export interface MigrationEntry {
+  id: string;
+  sql: string;
+}
+
 export interface MigrateOptions {
   client: MigrateClient;
-  migrationsDir: string;
+  migrationsDir?: string;
+  /** Optional in-memory migrations (used by Node SEA standalone executable). */
+  migrations?: MigrationEntry[];
   log?: (message: string) => void;
 }
 
@@ -79,9 +86,22 @@ export async function applyMigrations(
 
   await opts.client.query(SCHEMA_MIGRATIONS_DDL);
 
-  const files = listMigrationFiles(opts.migrationsDir);
+  const entries: MigrationEntry[] = opts.migrations
+    ? [...opts.migrations].sort((a, b) => a.id.localeCompare(b.id))
+    : (() => {
+        if (!opts.migrationsDir) {
+          throw new Error(
+            "applyMigrations requires either migrationsDir or migrations",
+          );
+        }
+        return listMigrationFiles(opts.migrationsDir).map((file) => ({
+          id: file,
+          sql: readFileSync(join(opts.migrationsDir!, file), "utf8"),
+        }));
+      })();
 
-  for (const file of files) {
+  for (const entry of entries) {
+    const file = entry.id;
     const { rows } = await opts.client.query<{ exists: number }>(
       `SELECT 1 AS exists FROM schema_migrations WHERE id = $1`,
       [file],
@@ -92,7 +112,7 @@ export async function applyMigrations(
       continue;
     }
 
-    const sql = readFileSync(join(opts.migrationsDir, file), "utf8");
+    const sql = entry.sql;
     log(`apply ${file}`);
 
     if (isDbPool(opts.client)) {

@@ -8,6 +8,7 @@ import {
   type AdapterOption,
   type ImportApplyResult,
 } from "@engram/core";
+import { resolveCliInvocation, type CliInvocation } from "../cli-invocation.js";
 import { openLocalStorage } from "../storage/local.js";
 import { normalizeMcpUrl } from "../storage/mcp-client.js";
 
@@ -63,6 +64,10 @@ export interface InitOptions {
   projectSlug?: string;
   skipUserLessons?: boolean;
   dryRun?: boolean;
+  /** Explicit CLI command/binary override for local MCP configs. */
+  cliCommand?: string;
+  /** Override PATH used to detect a global `engram` binary. */
+  pathEnv?: string;
 }
 
 export interface InitFileChange {
@@ -85,6 +90,7 @@ function buildServerConfig(opts: {
   url?: string;
   apiKey?: string;
   dataDir?: string;
+  invocation: CliInvocation;
 }): Record<string, unknown> {
   if (opts.mode === "remote") {
     const endpoint = normalizeMcpUrl(opts.url!);
@@ -98,12 +104,12 @@ function buildServerConfig(opts: {
     return config;
   }
 
-  const args = ["-y", "@engram-team/cli", "mcp"];
+  const args = [...opts.invocation.argsPrefix, "mcp"];
   if (opts.dataDir) {
     args.push("--data-dir", resolve(opts.dataDir));
   }
   return {
-    command: "npx",
+    command: opts.invocation.command,
     args,
   };
 }
@@ -113,6 +119,7 @@ function buildCodexSnippet(opts: {
   url?: string;
   apiKey?: string;
   dataDir?: string;
+  invocation: CliInvocation;
 }): string {
   if (opts.mode === "remote") {
     const endpoint = normalizeMcpUrl(opts.url!);
@@ -122,13 +129,14 @@ function buildCodexSnippet(opts: {
     return `codex mcp add engram --url ${endpoint}`;
   }
   const extra = opts.dataDir ? ` --data-dir ${resolve(opts.dataDir)}` : "";
-  return `codex mcp add engram -- npx -y @engram-team/cli mcp${extra}`;
+  return `codex mcp add engram -- ${opts.invocation.shellPrefix} mcp${extra}`;
 }
 
 function buildWindsurfSnippet(opts: {
   mode: "local" | "remote";
   url?: string;
   dataDir?: string;
+  invocation: CliInvocation;
 }): string {
   if (opts.mode === "remote") {
     const endpoint = normalizeMcpUrl(opts.url!);
@@ -141,14 +149,14 @@ function buildWindsurfSnippet(opts: {
       },
     });
   }
-  const args = ["-y", "@engram-team/cli", "mcp"];
+  const args = [...opts.invocation.argsPrefix, "mcp"];
   if (opts.dataDir) {
     args.push("--data-dir", resolve(opts.dataDir));
   }
   return JSON.stringify({
     mcpServers: {
       engram: {
-        command: "npx",
+        command: opts.invocation.command,
         args,
       },
     },
@@ -218,11 +226,17 @@ export async function runInit(opts: InitOptions = {}): Promise<InitResult> {
   const dryRun = Boolean(opts.dryRun);
   const mode: "local" | "remote" = opts.url ? "remote" : "local";
 
+  const invocation = resolveCliInvocation({
+    cliCommand: opts.cliCommand,
+    pathEnv: opts.pathEnv,
+  });
+
   const serverConfig = buildServerConfig({
     mode,
     url: opts.url,
     apiKey: opts.apiKey,
     dataDir: opts.dataDir,
+    invocation,
   });
 
   const files: InitFileChange[] = [];
@@ -261,6 +275,7 @@ export async function runInit(opts: InitOptions = {}): Promise<InitResult> {
       url: opts.url,
       apiKey: opts.apiKey,
       dataDir: opts.dataDir,
+      invocation,
     });
   }
   if (has("windsurf")) {
@@ -268,6 +283,7 @@ export async function runInit(opts: InitOptions = {}): Promise<InitResult> {
       mode,
       url: opts.url,
       dataDir: opts.dataDir,
+      invocation,
     });
   }
 
