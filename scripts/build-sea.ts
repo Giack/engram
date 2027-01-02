@@ -222,23 +222,27 @@ async function smokeTestBinary(binPath: string): Promise<void> {
   }
 }
 
+function execInherit(cmd: string, args: string[], cwd: string = root): void {
+  const isWinCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(cmd);
+  execFileSync(cmd, args, {
+    cwd,
+    stdio: "inherit",
+    ...(isWinCmd ? { shell: true } : {}),
+  });
+}
+
 async function main(): Promise<void> {
   const { outDir, smokeTest, skipPrebuild } = parseArgs(process.argv.slice(2));
 
   if (!skipPrebuild) {
     console.log("[build-sea] building @engram/core and syncing CLI assets...");
     const pnpmCmd = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
-    execFileSync(pnpmCmd, ["--filter", "@engram/core", "build"], {
-      cwd: root,
-      stdio: "inherit",
-    });
+    execInherit(pnpmCmd, ["--filter", "@engram/core", "build"]);
     const tsxCmd = process.platform === "win32" ? "tsx.cmd" : "tsx";
     const localTsx = join(root, "node_modules/.bin", tsxCmd);
-    execFileSync(
-      existsSync(localTsx) ? localTsx : tsxCmd,
-      ["scripts/sync-cli-assets.ts"],
-      { cwd: root, stdio: "inherit" },
-    );
+    execInherit(existsSync(localTsx) ? localTsx : tsxCmd, [
+      "scripts/sync-cli-assets.ts",
+    ]);
   }
 
   rmSync(outDir, { recursive: true, force: true });
@@ -337,14 +341,10 @@ async function main(): Promise<void> {
   ];
   const postjectBin = findCommand("postject");
   if (postjectBin) {
-    execFileSync(postjectBin, postjectArgs, { cwd: root, stdio: "inherit" });
+    execInherit(postjectBin, postjectArgs);
   } else {
     const npxCmd = process.platform === "win32" ? "npx.cmd" : "npx";
-    execFileSync(
-      npxCmd,
-      ["-y", `postject@${POSTJECT_VERSION}`, ...postjectArgs],
-      { cwd: root, stdio: "inherit" },
-    );
+    execInherit(npxCmd, ["-y", `postject@${POSTJECT_VERSION}`, ...postjectArgs]);
   }
 
   if (process.platform === "darwin") {
