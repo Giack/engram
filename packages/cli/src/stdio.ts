@@ -6,13 +6,16 @@ import {
   type DbPool,
   type EmbeddingProvider,
   type JsonRpcRequest,
+  type SkillMarkdownReader,
 } from "@engram/core";
 import { defaultCliSkillsRoot } from "./storage/local.js";
+import { isSeaRuntime, loadSeaSkillMarkdown } from "./storage/sea.js";
 
 export interface StdioMcpServerOptions {
   pool: DbPool;
   auth: AuthContext;
   skillsRoot?: string;
+  readSkillMarkdown?: SkillMarkdownReader;
   embeddings?: EmbeddingProvider | null;
   stdin?: NodeJS.ReadableStream;
   stdout?: NodeJS.WritableStream;
@@ -40,6 +43,17 @@ export function startStdioMcpServer(
   const stdout = opts.stdout ?? process.stdout;
   const stderr = opts.stderr ?? process.stderr;
   const skillsRoot = opts.skillsRoot ?? defaultCliSkillsRoot();
+  const readSkillMarkdown: SkillMarkdownReader | undefined =
+    opts.readSkillMarkdown ??
+    (isSeaRuntime()
+      ? () => {
+          const md = loadSeaSkillMarkdown();
+          if (!md) {
+            throw new Error("Embedded SEA SKILL.md asset missing");
+          }
+          return md;
+        }
+      : undefined);
   const embeddings =
     opts.embeddings !== undefined
       ? opts.embeddings
@@ -102,6 +116,7 @@ export function startStdioMcpServer(
             pool: opts.pool,
             preAuthenticatedAuth: opts.auth,
             skillsRoot,
+            readSkillMarkdown,
             embeddings,
             rateLimiter: null,
             quotas: null,

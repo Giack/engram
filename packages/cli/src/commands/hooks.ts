@@ -17,6 +17,7 @@ import {
   type CodeRef,
   type DbPool,
 } from "@engram/core";
+import { resolveCliInvocation } from "../cli-invocation.js";
 import { openLocalStorage } from "../storage/local.js";
 import { createRemoteMcpClient } from "../storage/mcp-client.js";
 import { runCheckDrift } from "./check-drift.js";
@@ -68,6 +69,10 @@ export interface InstallHooksOptions {
   dataDir?: string;
   url?: string;
   dryRun?: boolean;
+  /** Explicit CLI command/binary override for hook commands. */
+  cliCommand?: string;
+  /** Override PATH used to detect a global `engram` binary. */
+  pathEnv?: string;
 }
 
 export interface HookFileChange {
@@ -88,8 +93,14 @@ export const MD_HOOK_END = "<!-- <<< engram-managed-hook <<< -->";
 export const GIT_HOOK_START = "# >>> engram-post-commit >>>";
 export const GIT_HOOK_END = "# <<< engram-post-commit <<<";
 
-const CLAUDE_SESSION_START_MATCH = "@engram-team/cli hook session-start";
-const CLAUDE_PRE_COMPACT_MATCH = "@engram-team/cli hook pre-compact";
+function isEngramClaudeHookCommand(
+  command: string,
+  event: "session-start" | "pre-compact",
+): boolean {
+  if (command.includes(`@engram-team/cli hook ${event}`)) return true;
+  if (!command.includes(`hook ${event}`)) return false;
+  return /(?:^|[\s/'"])engram(?:\.exe)?['"]?\s+hook\s+/.test(command);
+}
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -141,9 +152,13 @@ function installClaudeHook(
       : {};
 
   const extraArgs = buildHookArgs(opts);
+  const invocation = resolveCliInvocation({
+    cliCommand: opts.cliCommand,
+    pathEnv: opts.pathEnv,
+  });
   const ensureEntry = (
     eventKey: string,
-    marker: string,
+    event: "session-start" | "pre-compact",
     command: string,
   ): boolean => {
     const current = Array.isArray(hooksObj[eventKey])
@@ -155,7 +170,9 @@ function installClaudeHook(
         ? (entry["hooks"] as Array<Record<string, unknown>>)
         : [];
       return inner.some(
-        (h) => typeof h["command"] === "string" && h["command"].includes(marker),
+        (h) =>
+          typeof h["command"] === "string" &&
+          isEngramClaudeHookCommand(h["command"], event),
       );
     });
     if (alreadyPresent) return false;
@@ -176,13 +193,13 @@ function installClaudeHook(
 
   const addedStart = ensureEntry(
     "SessionStart",
-    CLAUDE_SESSION_START_MATCH,
-    `npx -y @engram-team/cli hook session-start${extraArgs}`,
+    "session-start",
+    `${invocation.shellPrefix} hook session-start${extraArgs}`,
   );
   const addedCompact = ensureEntry(
     "PreCompact",
-    CLAUDE_PRE_COMPACT_MATCH,
-    `npx -y @engram-team/cli hook pre-compact${extraArgs}`,
+    "pre-compact",
+    `${invocation.shellPrefix} hook pre-compact${extraArgs}`,
   );
 
   if (!addedStart && !addedCompact) {
@@ -227,7 +244,10 @@ function uninstallClaudeHook(
   const nextHooks = { ...(hooksObj as Record<string, unknown>) };
   let changed = false;
 
-  const stripEvent = (eventKey: string, marker: string) => {
+  const stripEvent = (
+    eventKey: string,
+    event: "session-start" | "pre-compact",
+  ) => {
     const arr = nextHooks[eventKey];
     if (!Array.isArray(arr)) return;
     const filtered = arr.filter((entry) => {
@@ -239,7 +259,10 @@ function uninstallClaudeHook(
           h &&
           typeof h === "object" &&
           typeof (h as Record<string, unknown>)["command"] === "string" &&
-          String((h as Record<string, unknown>)["command"]).includes(marker),
+          isEngramClaudeHookCommand(
+            String((h as Record<string, unknown>)["command"]),
+            event,
+          ),
       );
       return !isEngram;
     });
@@ -253,8 +276,8 @@ function uninstallClaudeHook(
     }
   };
 
-  stripEvent("SessionStart", CLAUDE_SESSION_START_MATCH);
-  stripEvent("PreCompact", CLAUDE_PRE_COMPACT_MATCH);
+  stripEvent("SessionStart", "session-start");
+  stripEvent("PreCompact", "pre-compact");
 
   if (!changed) {
     return { target: "claude", path: filePath, action: "unchanged" };
@@ -480,9 +503,13 @@ function installGitHook(
   }
 
   const extraArgs = buildHookArgs(opts);
+  const invocation = resolveCliInvocation({
+    cliCommand: opts.cliCommand,
+    pathEnv: opts.pathEnv,
+  });
   const block = [
     GIT_HOOK_START,
-    `npx -y @engram-team/cli hook post-commit${extraArgs} || true`,
+    `${invocation.shellPrefix} hook post-commit${extraArgs} || true`,
     GIT_HOOK_END,
   ].join("\n");
 

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -356,6 +357,45 @@ describe("CLI commands", () => {
     ) as { mcpServers: { engram: { url: string } } };
     expect(geminiCfg.mcpServers.engram.url).toBe(
       "https://engram.example.com/mcp",
+    );
+  });
+
+  it("runInit local mode prefers engram binary in PATH over npx", async () => {
+    const binDir = makeTempDir("engram-bin-");
+    const fakeBin = join(
+      binDir,
+      process.platform === "win32" ? "engram.exe" : "engram",
+    );
+    writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", "utf8");
+    if (process.platform !== "win32") {
+      chmodSync(fakeBin, 0o755);
+    }
+
+    const cwd = makeTempDir("engram-init-local-");
+    const withBin = await runInit({
+      cwd,
+      client: ["claude", "codex"],
+      dryRun: true,
+      pathEnv: binDir,
+    });
+    expect(withBin.files[0]?.serverConfig).toEqual({
+      command: "engram",
+      args: ["mcp"],
+    });
+    expect(withBin.codexSnippet).toBe("codex mcp add engram -- engram mcp");
+
+    const fallback = await runInit({
+      cwd,
+      client: ["claude", "codex"],
+      dryRun: true,
+      pathEnv: "",
+    });
+    expect(fallback.files[0]?.serverConfig).toEqual({
+      command: "npx",
+      args: ["-y", "@engram-team/cli", "mcp"],
+    });
+    expect(fallback.codexSnippet).toBe(
+      "codex mcp add engram -- npx -y @engram-team/cli mcp",
     );
   });
 });

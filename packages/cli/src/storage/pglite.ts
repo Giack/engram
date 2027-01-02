@@ -1,6 +1,7 @@
-import { PGlite } from "@electric-sql/pglite";
+import { PGlite, type PGliteOptions } from "@electric-sql/pglite";
 import type { DbClient, DbPool, DbQueryResult } from "@engram/core";
 import type { QueryResultRow } from "pg";
+import { loadSeaPgliteAssets } from "./sea.js";
 
 /**
  * Simple FIFO async mutex so single-connection PGLite never interleaves
@@ -46,7 +47,20 @@ export class PgliteDbPool implements DbPool {
 
   constructor(opts: PgliteDbPoolOptions = {}) {
     const dir = opts.dataDir;
-    this.db = dir && dir !== "memory://" ? new PGlite(dir) : new PGlite();
+    const seaAssets = loadSeaPgliteAssets();
+    const pgliteOpts: PGliteOptions | undefined = seaAssets
+      ? {
+          pgliteWasmModule: seaAssets.pgliteWasmModule,
+          initdbWasmModule: seaAssets.initdbWasmModule,
+          fsBundle: seaAssets.fsBundle,
+        }
+      : undefined;
+
+    if (dir && dir !== "memory://") {
+      this.db = pgliteOpts ? new PGlite(dir, pgliteOpts) : new PGlite(dir);
+    } else {
+      this.db = pgliteOpts ? new PGlite(pgliteOpts) : new PGlite();
+    }
   }
 
   private async runQuery<R extends QueryResultRow = QueryResultRow>(
