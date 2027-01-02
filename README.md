@@ -104,6 +104,8 @@ npx @engram-team/cli push --url https://engram.example.com/mcp
 ```
 
 > Headless CI and automation scripts can bypass browser login by passing `--api-key sk_...` or setting `ENGRAM_API_KEY`.
+>
+> **Faster hooks & zero-Node install:** Download standalone single-file **Node SEA** executables (`darwin-arm64`, `linux-x64`, `win32-x64` with PGLite embedded) from [GitHub Releases](https://github.com/Giack/engram/releases) or install globally (`npm i -g @engram-team/cli`). When `engram` is in `PATH`, `hooks install` and `init` invoke it directly instead of `npx`.
 
 ### Option B: Team Self-Host (Docker Compose — 2 minutes)
 
@@ -338,6 +340,10 @@ pnpm test
 
 # Full-stack Docker Compose E2E suite (Postgres + MCP + Web + fake-project CLI)
 pnpm test:e2e:docker
+
+# Standalone Node SEA executable (embedded PGLite + migrations + SKILL.md) + /tmp smoke test
+pnpm build:sea
+pnpm test:sea
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.

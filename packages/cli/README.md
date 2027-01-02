@@ -8,6 +8,8 @@
 
 Local-first CLI and stdio MCP server for [Engram](https://github.com/Giack/engram) — backed by embedded `@electric-sql/pglite` (exact same PostgreSQL schema, migrations, and FTS engine as Team/Cloud Postgres), with native OAuth 2.1 authentication and cross-tool LLM setup.
 
+> **Faster hooks (no `npx` overhead):** Install globally (`npm i -g @engram-team/cli`) or download a standalone single-file **Node SEA** binary (`darwin-arm64`, `linux-x64`, `win32-x64`) from [GitHub Releases](https://github.com/Giack/engram/releases). When `engram` is on `PATH`, `hooks install` and `init` invoke it directly.
+
 ## Quickstart
 
 ```bash
